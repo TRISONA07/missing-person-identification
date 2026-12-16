@@ -1,0 +1,251 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <div style="display:flex; align-items:center; gap:.65rem; flex-wrap:wrap; margin-bottom:.3rem;">
+      <h1 class="page-title" style="margin:0;">Case #{{ case['case_id'] }}: {{ case['name'] }}</h1>
+      {% if case['status'] == 'approved' %}
+      <span class="badge badge-approved">Approved</span>
+      {% elif case['status'] == 'pending' %}
+      <span class="badge badge-pending">Pending Verification</span>
+      {% elif case['status'] == 'resolved' %}
+      <span class="badge badge-resolved">Resolved</span>
+      {% else %}
+      <span class="badge badge-rejected">Rejected</span>
+      {% endif %}
+    </div>
+    <p class="page-subtitle">Missing-person case profile and submitted evidence.</p>
+  </div>
+
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('cases.dashboard') }}">Back to Dashboard</a>
+    {% if case['status'] in ('approved', 'pending') %}
+    <a class="btn btn-primary" href="{{ url_for('sightings.sighting_new', case_id=case['case_id']) }}">Report a sighting of this person</a>
+    {% endif %}
+    {% if can_resolve %}
+    <form method="post" action="{{ url_for('cases.case_resolve', case_id=case['case_id']) }}" style="display:inline;"
+      onsubmit="return confirm('Mark case #{{ case['case_id'] }} as resolved? Resolved cases will be removed from the active dashboard.');">
+      <button type="submit" class="btn btn-outline-danger">Mark as Resolved</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="profile-hero">
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Photographs ({{ photos|length }})</h2>
+    </div>
+    <div class="photo-grid-hero">
+      {% for p in photos %}
+        {% if loop.first %}
+        <img class="photo-primary" src="{{ url_for('sightings.media', filename=p['filename']) }}" alt="Photo of {{ case['name'] }}">
+        {% endif %}
+      {% endfor %}
+      {% if photos|length > 1 %}
+      <div class="photo-thumbs">
+        {% for p in photos %}
+          {% if not loop.first %}
+          <img src="{{ url_for('sightings.media', filename=p['filename']) }}" alt="Additional photo of {{ case['name'] }}">
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Basic &amp; Last-Seen Overview</h2>
+    </div>
+    <dl class="kv-list">
+      <dt>Full name</dt><dd>{{ case['name'] }}</dd>
+      <dt>Age</dt><dd>{{ case['age'] if case['age'] is not none else '-' }}</dd>
+      <dt>Gender</dt><dd>{{ case['gender'] or '-' }}</dd>
+      <dt>Date &amp; time last seen</dt><dd>{{ case['last_seen_datetime'] or '-' }}</dd>
+      <dt>Exact location last seen</dt><dd>{{ case['last_known_location'] or '-' }}</dd>
+      <dt>Circumstances</dt><dd>{{ case['circumstances'] or '-' }}</dd>
+    </dl>
+  </section>
+</div>
+
+<div class="detail-sections-grid">
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Physical Description</h2>
+    </div>
+    <dl class="kv-list">
+      {% for label, key in [
+        ('Height', 'height'),
+        ('Body type', 'body_type'),
+        ('Skin tone', 'skin_tone'),
+        ('Distinguishing marks', 'distinguishing_marks'),
+        ('Other identifying features', 'other_identifying_features')
+      ] %}
+      <dt>{{ label }}</dt><dd>{{ case[key] or '-' }}</dd>
+      {% endfor %}
+    </dl>
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Clothing Details</h2>
+    </div>
+    <dl class="kv-list">
+      {% for label, key in [
+        ('Type of clothing worn', 'clothing_type'),
+        ('Shirt / top colour', 'top_color'),
+        ('Trousers / bottoms colour', 'bottom_color'),
+        ('Footwear', 'footwear'),
+        ('Accessories', 'accessories')
+      ] %}
+      <dt>{{ label }}</dt><dd>{{ case[key] or '-' }}</dd>
+      {% endfor %}
+    </dl>
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Additional Information</h2>
+    </div>
+    <dl class="kv-list">
+      {% for label, key in [
+        ('Belongings carried', 'belongings'),
+        ('Other relevant details', 'other_details'),
+        ('Additional notes', 'additional_notes')
+      ] %}
+      <dt>{{ label }}</dt><dd>{{ case[key] or '-' }}</dd>
+      {% endfor %}
+    </dl>
+  </section>
+
+  {% if can_see_contact %}
+  <section class="card" style="margin-bottom:0; border-left:4px solid var(--color-teal);">
+    <div class="card-header">
+      <h2 class="card-title">Reporter Contact Information</h2>
+      <span class="badge badge-approved">Restricted</span>
+    </div>
+    <dl class="kv-list">
+      <dt>Reporter's name</dt><dd>{{ contact['reporter_name'] or '-' }}</dd>
+      <dt>Phone number</dt><dd>{{ contact['reporter_phone'] or '-' }}</dd>
+      <dt>Relationship</dt><dd>{{ contact['reporter_relationship'] or '-' }}</dd>
+    </dl>
+  </section>
+  {% endif %}
+</div>
+
+{% if can_see_sightings %}
+{% if match_alerts %}
+<section class="card" style="border-left:4px solid var(--color-red);">
+  <div class="card-header">
+    <h2 class="card-title">AI Potential Matches ({{ match_alerts|length }})</h2>
+    <span class="badge badge-urgent">Human Verification Required</span>
+  </div>
+  <p class="hint" style="margin-bottom:.85rem;">AI matches are potential candidates only and are never automatically declared confirmed identities.</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Sighting</th>
+          <th>Location</th>
+          <th>Date &amp; time</th>
+          <th>Similarity</th>
+          <th>Status</th>
+          {% if can_verify_matches %}<th>Decision</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in match_alerts %}
+        <tr>
+          <td><a href="{{ url_for('sightings.sighting_detail', sighting_id=m['sighting_id']) }}">#{{ m['sighting_id'] }}</a></td>
+          <td>{{ m['location'] or '-' }}</td>
+          <td>{{ m['date_time'] or '-' }}</td>
+          <td><strong>{{ (m['similarity_score'] * 100)|round(1) }}%</strong></td>
+          <td>
+            {% if m['verification_status'] == 'confirmed' %}
+            <span class="badge badge-approved">Confirmed</span>
+            {% elif m['verification_status'] == 'rejected' %}
+            <span class="badge badge-rejected">Rejected</span>
+            {% else %}
+            <span class="badge badge-pending">Pending Verification</span>
+            {% endif %}
+          </td>
+          {% if can_verify_matches %}
+          <td>
+            {% if m['verification_status'] == 'pending' %}
+            <div style="display:flex; gap:.4rem; flex-wrap:wrap;">
+              <form method="post" action="{{ url_for('alerts.alert_decide', match_id=m['match_id'], action='confirm') }}"
+                onsubmit="return confirm('Confirm this match as the same person?');">
+                <button type="submit" class="btn btn-primary btn-sm">Same person</button>
+              </form>
+              <form method="post" action="{{ url_for('alerts.alert_decide', match_id=m['match_id'], action='reject') }}">
+                <button type="submit" class="btn btn-outline-danger btn-sm">Not same</button>
+              </form>
+            </div>
+            {% else %}-{% endif %}
+          </td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Sighting reports ({{ sightings|length }})</h2>
+  </div>
+  {% for s in sightings %}
+  {% set r = s['row'] %}
+  <div style="border:1px solid var(--color-border); border-radius:var(--radius-md); padding:1rem; margin-bottom:1rem; background:#F8FAFC;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:.5rem; margin-bottom:.75rem;">
+      <strong><a href="{{ url_for('sightings.sighting_detail', sighting_id=r['sighting_id']) }}">Sighting #{{ r['sighting_id'] }}</a></strong>
+      <span class="hint" style="margin:0;">Submitted by {{ r['reporter'] }} · {{ r['created_at'] }}</span>
+    </div>
+
+    <div class="photo-grid" style="margin-bottom:.9rem;">
+      {% for item in s['media_list'] %}
+        {% if item['media_type'] == 'image' %}
+        <img src="{{ url_for('sightings.media', filename=item['media']) }}" alt="Sighting evidence">
+        {% elif item['media_type'] == 'video' %}
+        <video controls src="{{ url_for('sightings.media', filename=item['media']) }}"></video>
+        {% endif %}
+      {% endfor %}
+    </div>
+
+    <dl class="kv-list">
+      {% for label, key in [
+        ('Location', 'location'),
+        ('Date and time', 'date_time'),
+        ('Clothing description', 'clothing_description'),
+        ('Physical appearance', 'appearance_details'),
+        ('Activities observed', 'activities_observed'),
+        ('Other information', 'description'),
+        ('Reporter name', 'contact_name'),
+        ('Reporter phone', 'contact_phone')] %}
+        {% if r[key] %}<dt>{{ label }}</dt><dd>{{ r[key] }}</dd>{% endif %}
+      {% endfor %}
+      {% for e in s['extras'] %}<dt>{{ e['label'] }}</dt><dd>{{ e['value'] }}</dd>{% endfor %}
+    </dl>
+  </div>
+  {% else %}
+  <p class="hint">No sightings reported yet.</p>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if is_owner %}
+<section class="card" style="border-left:4px solid var(--color-red); margin-top:1.5rem;">
+  <div class="card-header">
+    <h2 class="card-title" style="color:var(--color-red-dark);">Delete Case Permanently</h2>
+  </div>
+  <p class="hint" style="margin-bottom:.9rem;">Deleting removes this case, its uploaded photos, stored face data, and match alerts. Existing sighting reports from other users are kept.</p>
+  <form method="post" action="{{ url_for('cases.case_delete', case_id=case['case_id']) }}"
+    onsubmit="return confirm('Delete this case permanently? Its photos, stored face data and match alerts will be removed. This cannot be undone.')">
+    <button type="submit" class="btn btn-danger">Delete case</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

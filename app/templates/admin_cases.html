@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Pending Case Reviews</h1>
+    <p class="page-subtitle">Approve verified cases to enroll them into AI facial matching, or reject invalid submissions.</p>
+  </div>
+  <span class="badge badge-pending">{{ cases|length }} pending</span>
+</div>
+
+<section class="card">
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Photo</th>
+          <th>ID</th>
+          <th>Name</th>
+          <th>Details</th>
+          <th>Decision</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in cases %}
+        <tr>
+          <td><img class="thumb" src="{{ url_for('sightings.media', filename=c['photo']) }}" alt="{{ c['name'] }}"></td>
+          <td><strong>#{{ c['case_id'] }}</strong></td>
+          <td><a href="{{ url_for('cases.case_detail', case_id=c['case_id']) }}">{{ c['name'] }}</a></td>
+          <td>{{ c['age'] if c['age'] is not none else '-' }} · {{ c['gender'] or '-' }} · {{ c['last_known_location'] or '-' }}</td>
+          <td>
+            <div style="display:flex; gap:.45rem; flex-wrap:wrap;">
+              <form method="post" action="{{ url_for('cases.admin_decide', case_id=c['case_id'], action='approve') }}">
+                <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+              </form>
+              <form method="post" action="{{ url_for('cases.admin_decide', case_id=c['case_id'], action='reject') }}">
+                <button type="submit" class="btn btn-outline-danger btn-sm">Reject</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="5" style="text-align:center; color:var(--color-muted); padding:1.5rem;">Nothing pending.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Registered Users</h1>
+    <p class="page-subtitle">Directory of all accounts and assigned access roles.</p>
+  </div>
+  <span class="badge badge-resolved">{{ users|length }} users</span>
+</div>
+
+<section class="card">
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Phone</th>
+          <th>Role</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td><strong>#{{ u['user_id'] }}</strong></td>
+          <td>{{ u['name'] }}</td>
+          <td>{{ u['email'] }}</td>
+          <td>{{ u['phone'] or '-' }}</td>
+          <td>
+            {% if u['role'] == 'admin' %}
+            <span class="badge badge-urgent">admin</span>
+            {% elif u['role'] == 'authorized' %}
+            <span class="badge badge-approved">authorized</span>
+            {% else %}
+            <span class="badge badge-resolved">public</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

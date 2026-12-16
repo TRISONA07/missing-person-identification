@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Sighting #{{ sighting['sighting_id'] }}</h1>
+    <p class="page-subtitle">Submitted sighting evidence and automated AI facial matching results.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('cases.dashboard') }}">Back to Dashboard</a>
+    <a class="btn btn-primary" href="{{ url_for('sightings.sighting_new') }}">Submit another sighting</a>
+  </div>
+</div>
+
+<section class="card" style="border-left:4px solid {{ 'var(--color-red)' if matches else 'var(--color-teal)' }};">
+  <div class="card-header">
+    <h2 class="card-title">AI Facial Matching Summary</h2>
+    {% if matches %}
+    <span class="badge badge-urgent">Pending Human Verification</span>
+    {% else %}
+    <span class="badge badge-resolved">Analysis Complete</span>
+    {% endif %}
+  </div>
+  <p>{{ analysis['message'] }}</p>
+
+  {% if matches %}
+  <h3 style="margin-top:1rem; margin-bottom:.65rem;">Potential Matches (Human Verification Required)</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Evidence / Case Photo</th>
+          <th>Case</th>
+          <th>Similarity Score</th>
+          <th>Verification Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in matches %}
+        <tr>
+          <td>
+            {% if m['frame_path'] %}
+            <img class="thumb" src="{{ url_for('sightings.media', filename=m['frame_path']) }}" alt="Matched face">
+            {% else %}
+            <img class="thumb" src="{{ url_for('sightings.media', filename=m['case_photo']) }}" alt="{{ m['case_name'] }}">
+            {% endif %}
+          </td>
+          <td><a href="{{ url_for('cases.case_detail', case_id=m['case_id']) }}">#{{ m['case_id'] }} {{ m['case_name'] }}</a></td>
+          <td><strong>{{ "%.3f"|format(m['similarity_score']) }}</strong></td>
+          <td>
+            {% if m['verification_status'] == 'confirmed' %}
+            <span class="badge badge-approved">Confirmed</span>
+            {% elif m['verification_status'] == 'rejected' %}
+            <span class="badge badge-rejected">Rejected</span>
+            {% else %}
+            <span class="badge badge-pending">Pending Verification</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint" style="margin-top:.75rem;">Only the user who reported a case can confirm or reject matches for their case under <a href="{{ url_for('alerts.alert_list') }}">Matches</a>.</p>
+  {% endif %}
+</section>
+
+<div class="detail-sections-grid">
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Uploaded Evidence ({{ media_items|length }})</h2>
+    </div>
+    <div class="photo-grid">
+      {% for item in media_items %}
+      {% if item['media_type'] == 'image' %}
+      <img src="{{ url_for('sightings.media', filename=item['media']) }}" alt="Sighting image">
+      {% else %}
+      <video controls src="{{ url_for('sightings.media', filename=item['media']) }}"></video>
+      {% endif %}
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Sighting Details</h2>
+    </div>
+    <dl class="kv-list">
+      <dt>Location</dt><dd>{{ sighting['location'] or '-' }}</dd>
+      <dt>Date &amp; time</dt><dd>{{ sighting['date_time'] or '-' }}</dd>
+      <dt>Linked case</dt>
+      <dd>
+        {% if sighting['case_id'] %}
+        <a href="{{ url_for('cases.case_detail', case_id=sighting['case_id']) }}">#{{ sighting['case_id'] }} {{ sighting['linked_case_name'] or '' }}</a>
+        {% else %}-{% endif %}
+      </dd>
+      {% if sighting['clothing_description'] %}<dt>Clothing description</dt><dd>{{ sighting['clothing_description'] }}</dd>{% endif %}
+      {% if sighting['appearance_details'] %}<dt>Physical appearance</dt><dd>{{ sighting['appearance_details'] }}</dd>{% endif %}
+      {% if sighting['activities_observed'] %}<dt>Activities observed</dt><dd>{{ sighting['activities_observed'] }}</dd>{% endif %}
+      {% if sighting['description'] %}<dt>Other information</dt><dd>{{ sighting['description'] }}</dd>{% endif %}
+      {% if sighting['contact_name'] %}<dt>Reporter name</dt><dd>{{ sighting['contact_name'] }}</dd>{% endif %}
+      {% if sighting['contact_phone'] %}<dt>Reporter phone</dt><dd>{{ sighting['contact_phone'] }}</dd>{% endif %}
+    </dl>
+  </section>
+</div>
+{% endblock %}

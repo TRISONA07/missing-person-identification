@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Report a sighting</h1>
+    <p class="page-subtitle">Upload photo or video evidence so our AI system can assist with potential facial matching. Only verified staff can confirm any match.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('cases.dashboard') }}">Back to Dashboard</a>
+  </div>
+</div>
+
+{% if linked_case %}
+<div class="alert-info">
+  Linked to <strong>Case #{{ linked_case['case_id'] }}: {{ linked_case['name'] }}</strong>
+</div>
+{% endif %}
+
+<form method="post" enctype="multipart/form-data" id="sighting-form" class="form-stack">
+
+  <section class="form-section form-section-prominent">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill step-pill-teal">1</span> Photo or video evidence *</h2>
+      <span class="badge badge-urgent">Mandatory for AI analysis</span>
+    </div>
+    <div class="upload-dropzone" data-upload-dropzone data-allow-video="true"
+      data-preview-target="media-preview" data-error-target="media-error">
+      <input type="file" name="media" id="sighting-media"
+        accept=".jpg,.jpeg,.png,.mp4,.avi,.mov,.mkv,image/jpeg,image/png,video/mp4,video/avi,video/quicktime,video/x-matroska"
+        multiple required>
+      <div class="upload-dropzone-icon" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="17 8 12 3 7 8" />
+          <line x1="12" y1="3" x2="12" y2="15" />
+        </svg>
+      </div>
+      <div class="upload-dropzone-title">Drag and drop sighting photos or videos here, or click to select</div>
+      <div class="upload-dropzone-sub">Images: JPG, PNG (max 15 MB) · Videos: MP4, AVI, MOV, MKV (max 100 MB). Multiple files supported.</div>
+    </div>
+    <div id="media-error" class="field-error"></div>
+    <div id="media-preview" class="preview-grid"></div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">2</span> Location *</h2>
+      <span class="badge badge-resolved">Required</span>
+    </div>
+    <div class="form-field">
+      <label for="location-input">Where was the person spotted? (Location or landmark)</label>
+      <input id="location-input" name="location" maxlength="200" required
+        placeholder="e.g. Near Central Bus Stand gate 2, MG Road"
+        value="{{ form.get('location', '') }}">
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">3</span> Date and time *</h2>
+      <span class="badge badge-resolved">Required</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="sighting-date">Date of sighting *</label>
+        <input id="sighting-date" type="date" name="sighting_date" required
+          value="{{ form.get('sighting_date', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="sighting-time">Approximate time of sighting *</label>
+        <input id="sighting-time" type="time" name="sighting_time" required
+          value="{{ form.get('sighting_time', '') }}">
+      </div>
+    </div>
+  </section>
+
+  <details class="collapsible-card">
+    <summary>
+      <span>Additional Details (Optional)</span>
+      <span class="hint" style="margin:0;">Click to expand optional clothing, appearance &amp; contact fields</span>
+    </summary>
+    <div class="collapsible-body">
+      <div class="form-grid">
+        <div class="form-field form-field-full">
+          <label for="sighting-case-id">Related missing-person case (optional)</label>
+          <select id="sighting-case-id" name="case_id">
+            <option value="">-- Let AI search all approved cases --</option>
+            {% for c in cases %}
+            <option value="{{ c['case_id'] }}" {{ 'selected' if selected|string == c['case_id']|string }}>
+              #{{ c['case_id'] }} {{ c['name'] }} ({{ 'Approved' if c['status'] == 'approved' else 'Pending Verification' }})
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="form-field">
+          <label for="s-clothing">Clothing description</label>
+          <textarea id="s-clothing" name="clothing_description" rows="2" maxlength="500"
+            placeholder="e.g. Blue jacket, dark trousers, carrying a backpack">{{ form.get('clothing_description', '') }}</textarea>
+        </div>
+
+        <div class="form-field">
+          <label for="s-appearance">Physical appearance</label>
+          <textarea id="s-appearance" name="appearance_details" rows="2" maxlength="500"
+            placeholder="e.g. Approximate age, height/build, hair, glasses">{{ form.get('appearance_details', '') }}</textarea>
+        </div>
+
+        <div class="form-field">
+          <label for="s-activities">Activities observed</label>
+          <textarea id="s-activities" name="activities_observed" rows="2" maxlength="500"
+            placeholder="e.g. Waiting near ticket counter, walking north">{{ form.get('activities_observed', '') }}</textarea>
+        </div>
+
+        <div class="form-field">
+          <label for="s-desc">Any other relevant information</label>
+          <textarea id="s-desc" name="description" rows="2" maxlength="2000"
+            placeholder="Any additional context or observations">{{ form.get('description', '') }}</textarea>
+        </div>
+
+        <div class="form-field">
+          <label for="s-cname">Your name (optional)</label>
+          <input id="s-cname" name="contact_name" maxlength="120" value="{{ form.get('contact_name', '') }}">
+        </div>
+
+        <div class="form-field">
+          <label for="s-cphone">Phone number (optional)</label>
+          <input id="s-cphone" name="contact_phone" maxlength="30" placeholder="So authorized staff can follow up"
+            value="{{ form.get('contact_phone', '') }}">
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <div style="display:flex; gap:.75rem; flex-wrap:wrap; align-items:center;">
+    <button type="submit" class="btn btn-primary btn-lg">Submit Sighting &amp; Run AI Check</button>
+    <a class="btn btn-secondary btn-lg" href="{{ url_for('cases.dashboard') }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

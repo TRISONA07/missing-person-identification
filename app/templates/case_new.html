@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Report a missing person</h1>
+    <p class="page-subtitle">Provide as much accurate detail as available. Only full name and at least one JPG/PNG photograph are required.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('cases.dashboard') }}">Back to Dashboard</a>
+  </div>
+</div>
+
+<form method="post" enctype="multipart/form-data" class="form-stack">
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">1</span> Basic information</h2>
+      <span class="badge badge-resolved">Name required</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field form-field-full">
+        <label for="mp-name">Full name *</label>
+        <input id="mp-name" name="name" maxlength="120" placeholder="Enter full legal or commonly known name"
+          value="{{ form.get('name', '') }}" required>
+      </div>
+      <div class="form-field">
+        <label for="mp-age">Age</label>
+        <input id="mp-age" type="number" name="age" min="0" max="120" placeholder="e.g. 24"
+          value="{{ form.get('age', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-gender">Gender</label>
+        <select id="mp-gender" name="gender">
+          <option value="">-- Optional --</option>
+          {% for gopt in ['Female', 'Male', 'Other'] %}
+          <option value="{{ gopt }}" {{ 'selected' if form.get('gender') == gopt }}>{{ gopt }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">2</span> Physical description</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="mp-height">Height</label>
+        <input id="mp-height" name="height" maxlength="60" placeholder="e.g. 5 ft 6 in / 168 cm"
+          value="{{ form.get('height', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-body">Body type</label>
+        <input id="mp-body" name="body_type" maxlength="60" placeholder="e.g. Slim, medium, athletic, heavy"
+          value="{{ form.get('body_type', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-skin">Skin tone</label>
+        <input id="mp-skin" name="skin_tone" maxlength="60" placeholder="e.g. Fair, medium, olive, dark"
+          value="{{ form.get('skin_tone', '') }}">
+      </div>
+      <div class="form-field form-field-full">
+        <label for="mp-marks">Distinguishing marks (scars, tattoos, birthmarks)</label>
+        <textarea id="mp-marks" name="distinguishing_marks" rows="2" maxlength="500"
+          placeholder="Describe location and appearance of any scars, tattoos, or birthmarks">{{ form.get('distinguishing_marks', '') }}</textarea>
+      </div>
+      <div class="form-field form-field-full">
+        <label for="mp-features">Other identifying features</label>
+        <textarea id="mp-features" name="other_identifying_features" rows="2" maxlength="500"
+          placeholder="e.g. Braces, glasses, beard, limp, speech pattern">{{ form.get('other_identifying_features', '') }}</textarea>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">3</span> Clothing details</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field form-field-full">
+        <label for="mp-clothing">Type of clothing worn</label>
+        <input id="mp-clothing" name="clothing_type" maxlength="120" placeholder="e.g. T-shirt and jeans, school uniform, kurta"
+          value="{{ form.get('clothing_type', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-top">Shirt / top colour</label>
+        <input id="mp-top" name="top_color" maxlength="60" placeholder="e.g. Navy blue"
+          value="{{ form.get('top_color', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-bottom">Trousers / bottoms colour</label>
+        <input id="mp-bottom" name="bottom_color" maxlength="60" placeholder="e.g. Black"
+          value="{{ form.get('bottom_color', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-footwear">Footwear</label>
+        <input id="mp-footwear" name="footwear" maxlength="100" placeholder="e.g. White sneakers, brown sandals"
+          value="{{ form.get('footwear', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-accessories">Accessories</label>
+        <input id="mp-accessories" name="accessories" maxlength="250" placeholder="e.g. Watch, glasses, cap, backpack"
+          value="{{ form.get('accessories', '') }}">
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">4</span> Last-seen information</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="mp-dt">Date and time last seen</label>
+        <input id="mp-dt" type="datetime-local" name="last_seen_datetime" value="{{ form.get('last_seen_datetime', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-loc">Exact location last seen</label>
+        <input id="mp-loc" name="last_known_location" maxlength="250" placeholder="Street, landmark, area, city"
+          value="{{ form.get('last_known_location', form.get('location', '')) }}">
+      </div>
+      <div class="form-field form-field-full">
+        <label for="mp-circ">Circumstances of disappearance</label>
+        <textarea id="mp-circ" name="circumstances" rows="3" maxlength="1500"
+          placeholder="What happened around the time they were last seen?">{{ form.get('circumstances', '') }}</textarea>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">5</span> Additional information</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field form-field-full">
+        <label for="mp-belongings">Belongings carried</label>
+        <input id="mp-belongings" name="belongings" maxlength="500" placeholder="e.g. Phone, wallet, school bag, ID card"
+          value="{{ form.get('belongings', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-other">Other relevant details</label>
+        <textarea id="mp-other" name="other_details" rows="2" maxlength="1000"
+          placeholder="Languages spoken, medical conditions, frequent places">{{ form.get('other_details', '') }}</textarea>
+      </div>
+      <div class="form-field">
+        <label for="mp-notes">Anything else you want to mention (optional)</label>
+        <textarea id="mp-notes" name="additional_notes" rows="2" maxlength="2000"
+          placeholder="Any additional notes for investigators or community">{{ form.get('additional_notes', '') }}</textarea>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">6</span> Contact information</h2>
+      <span class="badge badge-approved">Restricted to owner &amp; staff</span>
+    </div>
+    <p class="hint" style="margin-bottom:.9rem;">Reporter contact details are never displayed publicly on the dashboard and are visible only to you and authorized/admin staff.</p>
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="mp-rname">Reporter's name</label>
+        <input id="mp-rname" name="reporter_name" maxlength="120" placeholder="Your full name"
+          value="{{ form.get('reporter_name', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-rphone">Phone number</label>
+        <input id="mp-rphone" name="reporter_phone" maxlength="30" placeholder="e.g. +91 98765 43210"
+          value="{{ form.get('reporter_phone', '') }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-rrel">Relationship with the missing person</label>
+        <input id="mp-rrel" name="reporter_relationship" maxlength="80" placeholder="e.g. Parent, sibling, friend"
+          value="{{ form.get('reporter_relationship', '') }}">
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section form-section-prominent">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill step-pill-teal">7</span> Photographs *</h2>
+      <span class="badge badge-pending">JPG / PNG · Multiple allowed</span>
+    </div>
+    <div class="upload-dropzone" data-upload-dropzone data-allow-video="false"
+      data-preview-target="case-photo-preview" data-error-target="case-photo-error">
+      <input type="file" name="photo" id="case-photo-input" accept="image/png,image/jpeg" multiple required>
+      <div class="upload-dropzone-icon" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+          <circle cx="8.5" cy="8.5" r="1.5" />
+          <polyline points="21 15 16 10 5 21" />
+        </svg>
+      </div>
+      <div class="upload-dropzone-title">Drag and drop photographs here, or click to browse</div>
+      <div class="upload-dropzone-sub">Clear front-facing JPG/PNG photos (max 15 MB each). The first photo becomes the primary case photo.</div>
+    </div>
+    <div id="case-photo-error" class="field-error"></div>
+    <div id="case-photo-preview" class="preview-grid"></div>
+  </section>
+
+  <div style="display:flex; gap:.75rem; flex-wrap:wrap; align-items:center;">
+    <button type="submit" class="btn btn-primary btn-lg">Publish case</button>
+    <a class="btn btn-secondary btn-lg" href="{{ url_for('cases.dashboard') }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

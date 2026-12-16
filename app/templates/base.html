@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MPID — Missing Person Identification &amp; Alert System</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/components.css') }}">
+</head>
+
+<body>
+  {% if g.user %}
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <circle cx="12" cy="10" r="2.5" />
+            <path d="M8.5 16c.8-1.6 2.1-2.5 3.5-2.5s2.7.9 3.5 2.5" />
+          </svg>
+        </span>
+        <div>
+          <span class="brand-title">MPID Alert</span>
+          <span class="brand-subtitle">AI Identification Portal</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <span class="nav-section-label">Operations</span>
+        <a class="nav-link {{ 'is-active' if request.endpoint == 'cases.dashboard' else '' }}"
+          href="{{ url_for('cases.dashboard') }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="1" />
+            <rect x="14" y="3" width="7" height="5" rx="1" />
+            <rect x="14" y="12" width="7" height="9" rx="1" />
+            <rect x="3" y="16" width="7" height="5" rx="1" />
+          </svg>
+          <span>Dashboard</span>
+        </a>
+
+        <a class="nav-link {{ 'is-active' if request.endpoint == 'cases.case_new' else '' }}"
+          href="{{ url_for('cases.case_new') }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <line x1="19" y1="8" x2="19" y2="14" />
+            <line x1="22" y1="11" x2="16" y2="11" />
+          </svg>
+          <span>Report missing person</span>
+        </a>
+
+        <a class="nav-link {{ 'is-active' if request.endpoint in ('sightings.sighting_new', 'sightings.sighting_detail') else '' }}"
+          href="{{ url_for('sightings.sighting_new') }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+            <circle cx="12" cy="13" r="4" />
+          </svg>
+          <span>Submit sighting</span>
+        </a>
+
+        <a class="nav-link {{ 'is-active' if request.endpoint == 'alerts.alert_list' else '' }}"
+          href="{{ url_for('alerts.alert_list') }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+          <span>Matches</span>
+        </a>
+
+        {% if g.user['role'] == 'admin' %}
+        <span class="nav-section-label">Administration</span>
+        <a class="nav-link {{ 'is-active' if request.endpoint in ('cases.admin_cases', 'cases.admin_decide') else '' }}"
+          href="{{ url_for('cases.admin_cases') }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          <span>Review cases</span>
+        </a>
+
+        <a class="nav-link {{ 'is-active' if request.endpoint == 'cases.admin_users' else '' }}"
+          href="{{ url_for('cases.admin_users') }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+          <span>Users</span>
+        </a>
+        {% endif %}
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-pill">
+          <div>
+            <span class="user-name" title="{{ g.user['name'] }}">{{ g.user['name'] }}</span>
+            <span class="user-role">{{ g.user['role'] }}</span>
+          </div>
+          <a class="logout-link" href="{{ url_for('auth.logout') }}">Logout</a>
+        </div>
+      </div>
+    </aside>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+    <div class="main-area">
+      <header class="mobile-topbar">
+        <div style="display:flex; align-items:center; gap:.55rem;">
+          <span class="brand-mark" style="width:28px;height:28px;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            </svg>
+          </span>
+          <strong style="font-size:.98rem;">MPID Alert</strong>
+        </div>
+        <button type="button" id="sidebar-toggle" class="menu-toggle" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="18" x2="21" y2="18" />
+          </svg>
+          Menu
+        </button>
+      </header>
+
+      <main class="page-container">
+        {% set flashes = get_flashed_messages() %}
+        {% if flashes %}
+        <div class="flash-stack" role="status">
+          {% for m in flashes %}
+          <div class="flash">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0D9488" stroke-width="2"
+              style="flex-shrink:0;" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
+            </svg>
+            <span>{{ m }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+  {% else %}
+  <div class="auth-shell">
+    <header class="auth-topbar">
+      <div style="display:flex; align-items:center; gap:.65rem;">
+        <span class="brand-mark">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+        </span>
+        <div>
+          <span class="brand-title">MPID Alert</span>
+          <span class="brand-subtitle">AI-Assisted Missing Person Portal</span>
+        </div>
+      </div>
+      <div class="auth-topbar-links">
+        <a class="{{ 'is-active' if request.endpoint == 'auth.login' else '' }}"
+          href="{{ url_for('auth.login') }}">Login</a>
+        <a class="{{ 'is-active' if request.endpoint == 'auth.register' else '' }}"
+          href="{{ url_for('auth.register') }}">Register</a>
+      </div>
+    </header>
+    <main class="auth-main">
+      <div style="width:100%; max-width:430px;">
+        {% set flashes = get_flashed_messages() %}
+        {% if flashes %}
+        <div class="flash-stack" role="status">
+          {% for m in flashes %}
+          <div class="flash">{{ m }}</div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% block auth_content %}{% endblock %}
+      </div>
+    </main>
+  </div>
+  {% endif %}
+
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</body>
+
+</html>

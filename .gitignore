@@ -1,0 +1,24 @@
+# virtual environments
+venv/
+.venv/
+
+# python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# secrets and local data
+.env
+app.db
+app.db.bak
+
+# uploaded photos contain real faces
+uploads/*
+!uploads/.gitkeep
+
+# downloaded model files (they re-download on first run)
+models/
+
+# test photos and outputs
+experiments/testdata/
+experiments/output_match.jpg

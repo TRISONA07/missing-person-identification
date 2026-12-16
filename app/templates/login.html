@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block auth_content %}
+<div class="auth-card">
+  <h2>Sign in to MPID</h2>
+  <p class="page-subtitle">Access the missing-person dashboard, report cases, and submit sightings.</p>
+  <form method="post" class="form-stack">
+    <div class="form-field">
+      <label for="login-email">Email</label>
+      <input id="login-email" type="email" name="email" placeholder="you@example.com" required>
+    </div>
+    <div class="form-field">
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" name="password" placeholder="Enter your password" required>
+    </div>
+    <button type="submit" class="btn btn-primary" style="width:100%;">Login</button>
+  </form>
+  <p class="hint" style="margin-top:1rem; text-align:center;">
+    Don't have an account? <a href="{{ url_for('auth.register') }}">Register here</a>
+  </p>
+</div>
+{% endblock %}

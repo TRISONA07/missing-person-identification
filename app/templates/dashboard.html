@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+{% block content %}
+{% set total_active = active|length %}
+{% set approved_count = active|selectattr('status', 'equalto', 'approved')|list|length %}
+{% set pending_count = active|selectattr('status', 'equalto', 'pending')|list|length %}
+{% set my_count = mine|length %}
+
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Active Missing-Person Cases</h1>
+    <p class="page-subtitle">Monitor active alerts across the community, verify details, or submit a sighting for AI matching.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('sightings.sighting_new') }}">Submit sighting</a>
+    <a class="btn btn-primary" href="{{ url_for('cases.case_new') }}">+ Report missing person</a>
+  </div>
+</div>
+
+<section class="stats-grid" aria-label="Case statistics">
+  <div class="stat-card">
+    <div>
+      <span class="stat-label">Active Cases</span>
+      <span class="stat-value">{{ total_active }}</span>
+    </div>
+    <span class="stat-icon stat-icon-navy" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </svg>
+    </span>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <span class="stat-label">Approved</span>
+      <span class="stat-value">{{ approved_count }}</span>
+    </div>
+    <span class="stat-icon stat-icon-teal" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+        <polyline points="22 4 12 14.01 9 11.01" />
+      </svg>
+    </span>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <span class="stat-label">Pending Verification</span>
+      <span class="stat-value">{{ pending_count }}</span>
+    </div>
+    <span class="stat-icon stat-icon-amber" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="10" />
+        <polyline points="12 6 12 12 16 14" />
+      </svg>
+    </span>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <span class="stat-label">My Reports</span>
+      <span class="stat-value">{{ my_count }}</span>
+    </div>
+    <span class="stat-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 2 14 8 20 8" />
+      </svg>
+    </span>
+  </div>
+</section>
+
+<section class="filter-bar" aria-label="Search and filter active cases">
+  <div class="filter-search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="11" cy="11" r="8" />
+      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+    </svg>
+    <input type="text" id="case-search" placeholder="Search by name, case ID, or last-seen location..." aria-label="Search cases">
+  </div>
+  <div class="filter-select">
+    <select id="case-status-filter" aria-label="Filter by status">
+      <option value="">All active statuses</option>
+      <option value="approved">Approved only</option>
+      <option value="pending">Pending Verification</option>
+    </select>
+  </div>
+  <div class="filter-select">
+    <select id="case-gender-filter" aria-label="Filter by gender">
+      <option value="">All genders</option>
+      <option value="Female">Female</option>
+      <option value="Male">Male</option>
+      <option value="Other">Other</option>
+    </select>
+  </div>
+  <span id="filter-result-count" class="filter-count"></span>
+</section>
+
+{% if active %}
+<div id="active-cases-grid" class="case-grid">
+  {% for c in active %}
+  <article class="case-card"
+    data-search="#{{ c['case_id'] }} {{ c['name'] }} {{ c['last_known_location'] or '' }}"
+    data-status="{{ c['status'] }}"
+    data-gender="{{ c['gender'] or '' }}">
+    <div class="case-card-media">
+      <img src="{{ url_for('sightings.media', filename=c['photo']) }}" alt="Photo of {{ c['name'] }}">
+      <span class="case-card-badge">
+        {% if c['status'] == 'approved' %}
+        <span class="badge badge-approved">Approved</span>
+        {% else %}
+        <span class="badge badge-pending">Pending Verification</span>
+        {% endif %}
+      </span>
+      <span class="case-card-id">Case #{{ c['case_id'] }}</span>
+    </div>
+
+    <div class="case-card-body">
+      <h3 class="case-card-name">{{ c['name'] }}</h3>
+      <ul class="case-meta-list">
+        <li>
+          <span class="case-meta-label">Age / Gender</span>
+          <span>{{ c['age'] if c['age'] is not none else '-' }} · {{ c['gender'] or '-' }}</span>
+        </li>
+        <li>
+          <span class="case-meta-label">Last seen</span>
+          <span>
+            {{ c['last_known_location'] or '-' }}
+            {% if c['last_seen_datetime'] %}<br><small style="color:var(--color-muted);">{{ c['last_seen_datetime'] }}</small>{% endif %}
+          </span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="case-card-footer">
+      <a class="btn btn-secondary btn-sm" href="{{ url_for('cases.case_detail', case_id=c['case_id']) }}">View</a>
+      <a class="btn btn-primary btn-sm" href="{{ url_for('sightings.sighting_new', case_id=c['case_id']) }}">Report sighting</a>
+      {% if g.user['user_id'] == c['reported_by'] or g.user['role'] in staff_roles %}
+      <form method="post" action="{{ url_for('cases.case_resolve', case_id=c['case_id']) }}" style="margin-left:auto;"
+        onsubmit="return confirm('Mark case #{{ c['case_id'] }} as resolved? Resolved cases will be removed from the active dashboard.');">
+        <input type="hidden" name="next" value="dashboard">
+        <button type="submit" class="btn btn-outline-danger btn-sm">Mark as Resolved</button>
+      </form>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+<div id="filter-empty-state" class="empty-state" style="display:none; margin-bottom:2rem;">
+  No active cases match your current search or filter criteria.
+</div>
+{% else %}
+<div class="empty-state" style="margin-bottom:2rem;">
+  No active cases right now.
+</div>
+{% endif %}
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">My reports</h2>
+    <span class="badge badge-resolved">{{ my_count }} total</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Photo</th>
+          <th>ID</th>
+          <th>Name</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in mine %}
+        <tr>
+          <td><img class="thumb" src="{{ url_for('sightings.media', filename=c['photo']) }}" alt="{{ c['name'] }}"></td>
+          <td><strong>#{{ c['case_id'] }}</strong></td>
+          <td>{{ c['name'] }}</td>
+          <td>
+            {% if c['status'] == 'approved' %}
+            <span class="badge badge-approved">Approved</span>
+            {% elif c['status'] == 'pending' %}
+            <span class="badge badge-pending">Pending Verification</span>
+            {% elif c['status'] == 'resolved' %}
+            <span class="badge badge-resolved">Resolved</span>
+            {% else %}
+            <span class="badge badge-rejected">Rejected</span>
+            {% endif %}
+          </td>
+          <td>
+            <div style="display:flex; gap:.45rem; flex-wrap:wrap; align-items:center;">
+              <a class="btn btn-secondary btn-sm" href="{{ url_for('cases.case_detail', case_id=c['case_id']) }}">Open</a>
+              {% if c['status'] in ('approved', 'pending') %}
+              <form method="post" action="{{ url_for('cases.case_resolve', case_id=c['case_id']) }}" style="display:inline;"
+                onsubmit="return confirm('Mark case #{{ c['case_id'] }} as resolved? Resolved cases will be removed from the active dashboard.');">
+                <input type="hidden" name="next" value="dashboard">
+                <button type="submit" class="btn btn-outline-danger btn-sm">Mark as Resolved</button>
+              </form>
+              {% endif %}
+              <form method="post" action="{{ url_for('cases.case_delete', case_id=c['case_id']) }}" style="display:inline;"
+                onsubmit="return confirm('Delete this case permanently? Its photos, stored face data and match alerts will be removed. This cannot be undone.')">
+                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="5" style="text-align:center; color:var(--color-muted); padding:1.5rem;">You haven't reported any case.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
