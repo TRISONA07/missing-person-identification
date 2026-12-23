@@ -5,6 +5,13 @@
 {% set pending_count = active|selectattr('status', 'equalto', 'pending')|list|length %}
 {% set my_count = mine|length %}
 
+{% if pending_matches > 0 %}
+<div class="alert-urgent" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.75rem;">
+  <strong>You have {{ pending_matches }} match{{ '' if pending_matches == 1 else 'es' }} waiting for your review.</strong>
+  <a class="btn btn-danger btn-sm" href="{{ url_for('alerts.alert_list') }}">Review matches</a>
+</div>
+{% endif %}
+
 <div class="page-header">
   <div>
     <h1 class="page-title">Active Missing-Person Cases</h1>

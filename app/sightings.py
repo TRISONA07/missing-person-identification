@@ -1,4 +1,5 @@
 """Sighting submission, AI matching integration, match verification, and protected media serving."""
+import math
 import traceback
 
 from flask import (Blueprint, abort, current_app, flash, g, redirect,
@@ -28,6 +29,26 @@ OPTIONAL_TEXT_FIELDS = {
 def clean(value, limit):
     value = (value or "").strip()[:limit]
     return value or None
+
+
+def parse_coordinates(raw_lat, raw_lng):
+    """Parse optional latitude/longitude pair. Returns (lat, lng, is_invalid)."""
+    lat_str = (raw_lat or "").strip()
+    lng_str = (raw_lng or "").strip()
+    if not lat_str and not lng_str:
+        return None, None, False
+    if not lat_str or not lng_str:
+        return None, None, True
+    try:
+        lat = float(lat_str)
+        lng = float(lng_str)
+    except (ValueError, TypeError):
+        return None, None, True
+    if math.isnan(lat) or math.isinf(lat) or math.isnan(lng) or math.isinf(lng):
+        return None, None, True
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        return None, None, True
+    return lat, lng, False
 
 
 @bp.route("/sightings/new", methods=["GET", "POST"])
@@ -105,12 +126,18 @@ def sighting_new():
                 marks = ", ".join("?" for _ in values)
                 primary_media, primary_type = saved_items[0]
 
+                lat, lng, coord_invalid = parse_coordinates(
+                    request.form.get("latitude"), request.form.get("longitude")
+                )
+                if coord_invalid:
+                    flash("Location was invalid and was not saved.")
+
                 cur = db.execute(
                     f"""INSERT INTO sighting
-                        (media, media_type, location, date_time, submitted_by, case_id, {cols})
-                        VALUES (?,?,?,?,?,?,{marks})""",
+                        (media, media_type, location, date_time, submitted_by, case_id, latitude, longitude, {cols})
+                        VALUES (?,?,?,?,?,?,?,?,{marks})""",
                     (primary_media, primary_type, location, date_time,
-                     g.user["user_id"], case_id, *values.values()),
+                     g.user["user_id"], case_id, lat, lng, *values.values()),
                 )
                 sighting_id = cur.lastrowid
 
@@ -186,7 +213,8 @@ def sighting_new():
 def sighting_detail(sighting_id):
     db = get_db()
     sighting = db.execute(
-        """SELECT s.*, u.name AS reporter_account, c.name AS linked_case_name
+        """SELECT s.*, u.name AS reporter_account, c.name AS linked_case_name,
+                  c.reported_by AS case_owner_id
            FROM sighting s
            JOIN users u ON u.user_id = s.submitted_by
            LEFT JOIN missing_person_case c ON c.case_id = s.case_id
@@ -197,9 +225,21 @@ def sighting_detail(sighting_id):
         abort(404)
 
     is_submitter = sighting["submitted_by"] == g.user["user_id"]
+    is_case_owner = sighting["case_owner_id"] == g.user["user_id"]
     is_staff = g.user["role"] in STAFF
-    if not (is_submitter or is_staff):
+    if not (is_submitter or is_case_owner or is_staff):
         abort(403)
+
+    can_see_coords = is_submitter or is_case_owner
+    sighting_data = dict(sighting)
+    if not can_see_coords:
+        sighting_data.pop("latitude", None)
+        sighting_data.pop("longitude", None)
+    can_see_map = (
+        can_see_coords
+        and sighting["latitude"] is not None
+        and sighting["longitude"] is not None
+    )
 
     media_items = db.execute(
         "SELECT media, media_type FROM sighting_media WHERE sighting_id=? ORDER BY media_id ASC",
@@ -235,11 +275,12 @@ def sighting_detail(sighting_id):
 
     return render_template(
         "sighting_detail.html",
-        sighting=sighting,
+        sighting=sighting_data,
         media_items=media_items,
         matches=matches,
         analysis=analysis,
         can_verify_matches=is_staff,
+        can_see_map=can_see_map,
     )
 
 

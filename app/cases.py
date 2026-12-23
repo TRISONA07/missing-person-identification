@@ -106,6 +106,7 @@ def case_detail(case_id):
 
     sightings = []
     match_alerts = []
+    sighting_trail = []
     if is_owner or is_staff:
         rows = db.execute(
             """SELECT s.*, u.name AS reporter FROM sighting s
@@ -131,6 +132,35 @@ def case_detail(case_id):
             (case_id,),
         ).fetchall()
 
+    if is_owner:
+        trail_rows = db.execute(
+            """SELECT s.sighting_id, s.latitude, s.longitude, s.date_time, s.created_at, s.location,
+                      EXISTS (
+                          SELECT 1 FROM match_alert m
+                          WHERE m.case_id = s.case_id
+                            AND m.sighting_id = s.sighting_id
+                            AND m.verification_status = 'confirmed'
+                      ) AS is_confirmed
+               FROM sighting s
+               WHERE s.case_id=?
+                 AND s.latitude IS NOT NULL
+                 AND s.longitude IS NOT NULL
+               ORDER BY COALESCE(NULLIF(s.date_time, ''), s.created_at) ASC, s.sighting_id ASC""",
+            (case_id,),
+        ).fetchall()
+        sighting_trail = [
+            {
+                "id": r["sighting_id"],
+                "lat": r["latitude"],
+                "lng": r["longitude"],
+                "when": r["date_time"] or r["created_at"] or "",
+                "place": r["location"] or "",
+                "confirmed": bool(r["is_confirmed"]),
+                "url": url_for("sightings.sighting_detail", sighting_id=r["sighting_id"]),
+            }
+            for r in trail_rows
+        ]
+
     return render_template(
         "case_detail.html",
         case=case_data,
@@ -141,6 +171,7 @@ def case_detail(case_id):
         is_owner=is_owner,
         sightings=sightings,
         match_alerts=match_alerts,
+        sighting_trail=sighting_trail,
         can_see_sightings=is_owner or is_staff,
         can_verify_matches=is_owner,
     )
@@ -205,6 +236,7 @@ def case_delete(case_id):
         files_to_remove.append(case["photo"])
 
     db.execute("DELETE FROM match_alert WHERE case_id=?", (case_id,))
+    db.execute("DELETE FROM case_face WHERE case_id=?", (case_id,))
     db.execute("DELETE FROM face_data WHERE case_id=?", (case_id,))
     if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_extra'"

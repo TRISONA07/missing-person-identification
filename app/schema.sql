@@ -1,4 +1,5 @@
 DROP TABLE IF EXISTS match_alert;
+DROP TABLE IF EXISTS case_face;
 DROP TABLE IF EXISTS face_data;
 DROP TABLE IF EXISTS sighting_detail;
 DROP TABLE IF EXISTS sighting_media;
@@ -44,6 +45,7 @@ CREATE TABLE missing_person_case (
     photo                      TEXT NOT NULL,
     status                     TEXT NOT NULL DEFAULT 'pending'
                                CHECK (status IN ('pending', 'approved', 'rejected', 'resolved')),
+    consent_confirmed          INTEGER NOT NULL DEFAULT 0,
     reported_by                INTEGER NOT NULL REFERENCES users(user_id),
     created_at                 TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -70,6 +72,11 @@ CREATE TABLE sighting (
     description          TEXT,
     contact_name         TEXT,
     contact_phone        TEXT,
+    latitude             REAL,
+    longitude            REAL,
+    processing_status    TEXT NOT NULL DEFAULT 'done'
+                         CHECK (processing_status IN ('queued', 'processing', 'done', 'failed')),
+    processing_note      TEXT,
     created_at           TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -94,6 +101,14 @@ CREATE TABLE face_data (
     face_embedding BLOB NOT NULL
 );
 
+CREATE TABLE case_face (
+    face_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id      INTEGER NOT NULL REFERENCES missing_person_case(case_id) ON DELETE CASCADE,
+    source_photo TEXT,
+    embedding    BLOB NOT NULL,
+    created_at   TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE match_alert (
     match_id            INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id             INTEGER NOT NULL REFERENCES missing_person_case(case_id),
@@ -103,5 +118,7 @@ CREATE TABLE match_alert (
     frame_time_sec      REAL,
     verification_status TEXT NOT NULL DEFAULT 'pending'
                         CHECK (verification_status IN ('pending', 'confirmed', 'rejected')),
-    verified_by         INTEGER REFERENCES users(user_id)
+    verified_by         INTEGER REFERENCES users(user_id),
+    notified            INTEGER NOT NULL DEFAULT 0,
+    from_recheck        INTEGER NOT NULL DEFAULT 0
 );

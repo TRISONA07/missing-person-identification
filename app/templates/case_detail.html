@@ -1,4 +1,9 @@
 {% extends "base.html" %}
+{% block head %}
+{% if is_owner and sighting_trail %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+{% endif %}
+{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
@@ -134,6 +139,24 @@
   {% endif %}
 </div>
 
+{% if is_owner and sighting_trail %}
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Sighting trail</h2>
+    <span class="badge badge-resolved">{{ sighting_trail|length }} pinned</span>
+  </div>
+  <div id="trail-map" class="map-box" aria-label="Sighting trail map"></div>
+  <div id="trail-map-fallback" class="hint" style="display:none; margin-top:.5rem;">
+    Map unavailable. You can still review the sighting list below.
+  </div>
+  <div class="map-legend">
+    <span class="map-legend-item"><span class="map-dot map-dot-blue"></span> unverified sighting</span>
+    <span class="map-legend-item"><span class="map-dot map-dot-green"></span> confirmed match</span>
+    <span class="map-legend-item"><span class="map-line-swatch"></span> order seen</span>
+  </div>
+</section>
+{% endif %}
+
 {% if can_see_sightings %}
 {% if match_alerts %}
 <section class="card" style="border-left:4px solid var(--color-red);">
@@ -247,5 +270,77 @@
     <button type="submit" class="btn btn-danger">Delete case</button>
   </form>
 </section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if is_owner and sighting_trail %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  (function () {
+    var trail = {{ sighting_trail|tojson }};
+    var mapEl = document.getElementById('trail-map');
+    var fallbackEl = document.getElementById('trail-map-fallback');
+
+    if (typeof L === 'undefined') {
+      if (mapEl) mapEl.style.display = 'none';
+      if (fallbackEl) fallbackEl.style.display = 'block';
+      return;
+    }
+
+    var map = L.map(mapEl);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    var points = [];
+    trail.forEach(function (item, idx) {
+      var orderNum = idx + 1;
+      var latlng = [item.lat, item.lng];
+      points.push(latlng);
+
+      var pinEl = document.createElement('div');
+      pinEl.className = 'map-trail-pin' + (item.confirmed ? ' is-confirmed' : '');
+      pinEl.textContent = String(orderNum);
+
+      var icon = L.divIcon({
+        className: '',
+        html: pinEl.outerHTML,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13]
+      });
+
+      var popup = document.createElement('div');
+      var title = document.createElement('strong');
+      title.textContent = '#' + orderNum;
+      popup.appendChild(title);
+
+      if (item.when) {
+        var whenEl = document.createElement('div');
+        whenEl.textContent = item.when;
+        popup.appendChild(whenEl);
+      }
+      if (item.place) {
+        var placeEl = document.createElement('div');
+        placeEl.textContent = item.place;
+        popup.appendChild(placeEl);
+      }
+      var link = document.createElement('a');
+      link.href = item.url;
+      link.textContent = 'Open sighting';
+      popup.appendChild(link);
+
+      L.marker(latlng, { icon: icon }).addTo(map).bindPopup(popup);
+    });
+
+    if (points.length > 1) {
+      L.polyline(points, { color: '#263449', weight: 3, opacity: 0.85 }).addTo(map);
+      map.fitBounds(L.latLngBounds(points), { padding: [30, 30] });
+    } else if (points.length === 1) {
+      map.setView(points[0], 15);
+    }
+  })();
+</script>
 {% endif %}
 {% endblock %}

@@ -1,4 +1,9 @@
 {% extends "base.html" %}
+{% block head %}
+{% if can_see_map %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+{% endif %}
+{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
@@ -102,4 +107,39 @@
     </dl>
   </section>
 </div>
+
+{% if can_see_map %}
+<section class="card" style="margin-top:1.25rem;">
+  <div class="card-header">
+    <h2 class="card-title">Pinned Location</h2>
+    <span class="hint" style="margin:0;">{{ "%.6f"|format(sighting['latitude']) }}, {{ "%.6f"|format(sighting['longitude']) }}</span>
+  </div>
+  <div id="sighting-detail-map" class="map-box map-box-sm" aria-label="Pinned sighting location"></div>
+  <div id="sighting-detail-map-fallback" class="hint" style="display:none;">Map unavailable.</div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if can_see_map %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  (function () {
+    var mapEl = document.getElementById('sighting-detail-map');
+    var fallbackEl = document.getElementById('sighting-detail-map-fallback');
+    var point = {{ [sighting['latitude'], sighting['longitude']]|tojson }};
+    if (typeof L === 'undefined') {
+      if (mapEl) mapEl.style.display = 'none';
+      if (fallbackEl) fallbackEl.style.display = 'block';
+      return;
+    }
+    var map = L.map(mapEl).setView(point, 15);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    L.marker(point).addTo(map);
+  })();
+</script>
+{% endif %}
 {% endblock %}

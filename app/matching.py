@@ -29,18 +29,35 @@ def _case_photos(db, case_id):
 
 
 def index_case(db, case_id):
-    """Try case photos in order and store the first face embedding found. True if found."""
+    """Index every photo of a case into case_face (and the first into face_data).
+    Returns the number of faces indexed."""
+    db.execute("DELETE FROM case_face WHERE case_id=?", (case_id,))
+    indexed = 0
+    first_emb = None
     for filename in _case_photos(db, case_id):
-        emb = face.embed_best(_path(filename))
-        if emb is not None:
-            db.execute(
-                """INSERT INTO face_data (case_id, face_embedding) VALUES (?, ?)
-                   ON CONFLICT(case_id) DO UPDATE SET face_embedding=excluded.face_embedding""",
-                (case_id, face.to_bytes(emb)),
-            )
-            db.commit()
-            return True
-    return False
+        _img, faces = face.analyze(_path(filename))
+        if not faces:
+            continue
+        emb = faces[0][1]
+        blob = face.to_bytes(emb)
+        db.execute(
+            "INSERT INTO case_face (case_id, source_photo, embedding) VALUES (?, ?, ?)",
+            (case_id, filename, blob),
+        )
+        if first_emb is None:
+            first_emb = blob
+        indexed += 1
+
+    if first_emb is not None:
+        db.execute(
+            """INSERT INTO face_data (case_id, face_embedding) VALUES (?, ?)
+               ON CONFLICT(case_id) DO UPDATE SET face_embedding=excluded.face_embedding""",
+            (case_id, first_emb),
+        )
+    else:
+        db.execute("DELETE FROM face_data WHERE case_id=?", (case_id,))
+    db.commit()
+    return indexed
 
 
 def _sighting_media(db, sighting_id, media_type):
@@ -61,19 +78,36 @@ def _sighting_media(db, sighting_id, media_type):
 
 def _active_case_embeddings(db, only_case_id=None):
     rows = db.execute(
+        """SELECT cf.case_id, cf.embedding FROM case_face cf
+           JOIN missing_person_case c ON c.case_id = cf.case_id
+           WHERE c.status = 'approved' AND (? IS NULL OR cf.case_id = ?)
+           ORDER BY cf.face_id ASC""",
+        (only_case_id, only_case_id),
+    ).fetchall()
+    grouped = {}
+    for r in rows:
+        grouped.setdefault(r["case_id"], []).append(face.from_bytes(r["embedding"]))
+
+    legacy_rows = db.execute(
         """SELECT f.case_id, f.face_embedding FROM face_data f
            JOIN missing_person_case c ON c.case_id = f.case_id
            WHERE c.status = 'approved' AND (? IS NULL OR f.case_id = ?)""",
         (only_case_id, only_case_id),
     ).fetchall()
-    return [(r["case_id"], face.from_bytes(r["face_embedding"])) for r in rows]
+    for r in legacy_rows:
+        if r["case_id"] not in grouped:
+            grouped[r["case_id"]] = [face.from_bytes(r["face_embedding"])]
+
+    return list(grouped.items())
 
 
-def _save_match_alert(db, case_id, sighting_id, best, img, faces, scores, best_idx, frame_time_sec=None):
+def _save_match_alert(
+    db, case_id, sighting_id, best, img, faces, scores, best_idx, frame_time_sec=None, from_recheck=0
+):
     cur = db.execute(
-        """INSERT INTO match_alert (case_id, sighting_id, similarity_score, frame_time_sec)
-           VALUES (?,?,?,?)""",
-        (case_id, sighting_id, best, frame_time_sec),
+        """INSERT INTO match_alert (case_id, sighting_id, similarity_score, frame_time_sec, from_recheck)
+           VALUES (?,?,?,?,?)""",
+        (case_id, sighting_id, best, frame_time_sec, int(bool(from_recheck))),
     )
     match_id = cur.lastrowid
     evidence = img.copy()
@@ -88,7 +122,7 @@ def _save_match_alert(db, case_id, sighting_id, best, img, faces, scores, best_i
     return match_id
 
 
-def match_image_sighting(db, sighting_id, only_case_id=None):
+def match_image_sighting(db, sighting_id, only_case_id=None, from_recheck=0):
     """Compare every face in a sighting image with active cases.
     For each match above the threshold: create a pending match_alert and save an
     evidence image with the matched face boxed. Returns how many alerts were created."""
@@ -107,20 +141,23 @@ def match_image_sighting(db, sighting_id, only_case_id=None):
     threshold = current_app.config["FACE_THRESHOLD"]
     cases = _active_case_embeddings(db, only_case_id=only_case_id)
     found = 0
-    for case_id, ref in cases:
+    for case_id, ref_list in cases:
         best_overall = None
-        for img, faces in analyzed:
-            scores = [face.cosine(ref, emb) for _, emb in faces]
-            i = int(np.argmax(scores))
-            best = scores[i]
-            if best_overall is None or best > best_overall[0]:
-                best_overall = (best, img, faces, scores, i)
+        for ref in ref_list:
+            for img, faces in analyzed:
+                scores = [face.cosine(ref, emb) for _, emb in faces]
+                i = int(np.argmax(scores))
+                best = scores[i]
+                if best_overall is None or best > best_overall[0]:
+                    best_overall = (best, img, faces, scores, i)
 
         if best_overall is None or best_overall[0] < threshold:
             continue
 
         best, img, faces, scores, i = best_overall
-        _save_match_alert(db, case_id, sighting_id, best, img, faces, scores, i)
+        _save_match_alert(
+            db, case_id, sighting_id, best, img, faces, scores, i, from_recheck=from_recheck
+        )
         found += 1
 
     if found:
@@ -128,7 +165,7 @@ def match_image_sighting(db, sighting_id, only_case_id=None):
     return found
 
 
-def match_video_sighting(db, sighting_id, max_frames=120):
+def match_video_sighting(db, sighting_id, max_frames=120, only_case_id=None, from_recheck=0):
     """Sample ~1 frame per second of the video (first max_frames samples), run
     face.analyze_array on each sampled frame, and compare every face with every active
     case's stored embedding. Keep only the BEST scoring frame per case. For each case
@@ -139,7 +176,7 @@ def match_video_sighting(db, sighting_id, max_frames=120):
     if not video_files:
         return 0
 
-    cases = _active_case_embeddings(db)
+    cases = _active_case_embeddings(db, only_case_id=only_case_id)
     if not cases:
         return 0
 
@@ -166,13 +203,14 @@ def match_video_sighting(db, sighting_id, max_frames=120):
                     img, faces = face.analyze_array(frame)
                     if img is not None and faces:
                         t_sec = round(frame_idx / fps, 2)
-                        for case_id, ref in cases:
-                            scores = [face.cosine(ref, emb) for _, emb in faces]
-                            i = int(np.argmax(scores))
-                            best = scores[i]
-                            prev = best_by_case.get(case_id)
-                            if prev is None or best > prev[0]:
-                                best_by_case[case_id] = (best, img, faces, scores, i, t_sec)
+                        for case_id, ref_list in cases:
+                            for ref in ref_list:
+                                scores = [face.cosine(ref, emb) for _, emb in faces]
+                                i = int(np.argmax(scores))
+                                best = scores[i]
+                                prev = best_by_case.get(case_id)
+                                if prev is None or best > prev[0]:
+                                    best_by_case[case_id] = (best, img, faces, scores, i, t_sec)
                 frame_idx += 1
         finally:
             cap.release()
@@ -181,7 +219,10 @@ def match_video_sighting(db, sighting_id, max_frames=120):
     for case_id, (best, img, faces, scores, i, t_sec) in best_by_case.items():
         if best < threshold:
             continue
-        _save_match_alert(db, case_id, sighting_id, best, img, faces, scores, i, frame_time_sec=t_sec)
+        _save_match_alert(
+            db, case_id, sighting_id, best, img, faces, scores, i,
+            frame_time_sec=t_sec, from_recheck=from_recheck,
+        )
         found += 1
 
     if found:
@@ -190,15 +231,41 @@ def match_video_sighting(db, sighting_id, max_frames=120):
 
 
 def recheck_sightings(db, case_id):
-    """After a case is published, check earlier image sightings against it.
-    Returns how many alerts were created."""
+    """After a case is published, check recent image and video sightings against it.
+    Only considers sightings within SIGHTING_LOOKBACK_DAYS. Returns alerts created."""
+    days = int(current_app.config.get("SIGHTING_LOOKBACK_DAYS", 90))
     rows = db.execute(
-        """SELECT DISTINCT s.sighting_id
+        """SELECT DISTINCT s.sighting_id,
+                  (s.media_type = 'image' OR EXISTS (
+                      SELECT 1 FROM sighting_media m
+                      WHERE m.sighting_id = s.sighting_id AND m.media_type = 'image'
+                  )) AS has_image,
+                  (s.media_type = 'video' OR EXISTS (
+                      SELECT 1 FROM sighting_media m
+                      WHERE m.sighting_id = s.sighting_id AND m.media_type = 'video'
+                  )) AS has_video
            FROM sighting s
-           LEFT JOIN sighting_media m ON m.sighting_id = s.sighting_id
-           WHERE s.media_type = 'image' OR m.media_type = 'image'"""
+           WHERE s.created_at >= datetime('now', ?)
+             AND (
+                 s.media_type IN ('image', 'video')
+                 OR EXISTS (
+                     SELECT 1 FROM sighting_media m
+                     WHERE m.sighting_id = s.sighting_id
+                       AND m.media_type IN ('image', 'video')
+                 )
+             )""",
+        (f"-{days} days",),
     ).fetchall()
     total = 0
     for r in rows:
-        total += match_image_sighting(db, r["sighting_id"], only_case_id=case_id)
+        created = 0
+        if r["has_image"]:
+            created = match_image_sighting(
+                db, r["sighting_id"], only_case_id=case_id, from_recheck=1
+            )
+        if created == 0 and r["has_video"]:
+            created = match_video_sighting(
+                db, r["sighting_id"], only_case_id=case_id, from_recheck=1
+            )
+        total += created
     return total

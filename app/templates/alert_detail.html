@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+{% block head %}
+{% if sighting.get('latitude') is not none and sighting.get('longitude') is not none %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <div style="display:flex; align-items:center; gap:.65rem; flex-wrap:wrap; margin-bottom:.3rem;">
+      <h1 class="page-title" style="margin:0;">Match #{{ alert['match_id'] }} for {{ alert['case_name'] }}</h1>
+      {% if alert['verification_status'] == 'confirmed' %}
+      <span class="badge badge-approved">Confirmed</span>
+      {% elif alert['verification_status'] == 'rejected' %}
+      <span class="badge badge-rejected">Not the same person</span>
+      {% else %}
+      <span class="badge badge-pending">Pending review</span>
+      {% endif %}
+    </div>
+    {% if alert['from_recheck'] %}
+    <p class="page-subtitle">Found in a sighting uploaded before you reported this case.</p>
+    {% endif %}
+  </div>
+
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('alerts.alert_list') }}">Back to all matches</a>
+    <a class="btn btn-secondary" href="{{ url_for('cases.case_detail', case_id=alert['case_id']) }}">View case</a>
+  </div>
+</div>
+
+<div class="compare-hero">
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Missing person</h2>
+    </div>
+    <div class="compare-media-box">
+      <img src="{{ url_for('sightings.media', filename=case['photo']) }}"
+        alt="Reported photo of {{ alert['case_name'] }}" data-lightbox-img>
+    </div>
+    {% if extra_photos|length > 1 %}
+    <div class="photo-thumbs" style="margin-top:.7rem;">
+      {% for p in extra_photos %}
+      <img src="{{ url_for('sightings.media', filename=p['filename']) }}"
+        alt="Additional photo of {{ alert['case_name'] }}" data-lightbox-img style="cursor:zoom-in;">
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Sighting</h2>
+    </div>
+    <div class="compare-media-box">
+      {% if alert['frame_path'] %}
+      <img src="{{ url_for('sightings.media', filename=alert['frame_path']) }}"
+        alt="Sighting evidence with matched face boxed" data-lightbox-img>
+      {% elif sighting['media_type'] == 'image' and sighting['media'] %}
+      <img src="{{ url_for('sightings.media', filename=sighting['media']) }}"
+        alt="Sighting image" data-lightbox-img>
+      {% elif sighting['media'] %}
+      <video controls src="{{ url_for('sightings.media', filename=sighting['media']) }}{% if alert['frame_time_sec'] is not none %}#t={{ alert['frame_time_sec']|int }}{% endif %}"></video>
+      {% endif %}
+    </div>
+    <p class="hint" style="margin-top:.6rem;">Green box = the face the system matched. Grey boxes = other faces with their scores.</p>
+  </section>
+</div>
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Similarity: {{ score_label }}</h2>
+    <strong style="font-size:1.1rem; color:var(--color-navy);">{{ "%.2f"|format(alert['similarity_score']) }}</strong>
+  </div>
+  <div class="sim-bar-track" aria-label="Similarity score {{ score_pct }} percent">
+    <div class="sim-bar-fill" style="width: {{ score_pct }}%;"></div>
+  </div>
+  <p class="hint" style="margin:0;">This is an AI similarity score, not a probability. Compare the faces yourself.</p>
+</section>
+
+<div class="detail-sections-grid">
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">When and where</h2>
+    </div>
+    <dl class="kv-list">
+      <dt>Date &amp; time</dt><dd>{{ when_display or '-' }}</dd>
+      <dt>Place</dt><dd>{{ sighting.get('location') or '-' }}</dd>
+      {% if sighting.get('direction') %}<dt>Heading towards</dt><dd>{{ sighting['direction'] }}</dd>{% endif %}
+      {% if sighting.get('condition_notes') %}<dt>Condition notes</dt><dd>{{ sighting['condition_notes'] }}</dd>{% endif %}
+      {% if video_pos %}<dt>Video position</dt><dd>{{ video_pos }}</dd>{% endif %}
+      <dt>Uploaded</dt><dd>{{ uploaded_display or '-' }}</dd>
+    </dl>
+
+    {% if sighting.get('latitude') is not none and sighting.get('longitude') is not none %}
+    <div style="margin-top:1rem;">
+      <div id="alert-detail-map" class="map-box map-box-sm" aria-label="Sighting map location"></div>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <h2 class="card-title">Who saw them</h2>
+    </div>
+    <dl class="kv-list" style="margin-bottom:.9rem;">
+      <dt>Uploaded by</dt><dd>{{ alert['uploader_name'] }}</dd>
+      <dt>Contact phone</dt>
+      <dd>
+        {% if sighting.get('contact_phone') %}
+        <a href="tel:{{ sighting['contact_phone'] }}">{{ sighting['contact_phone'] }}</a>
+        {% else %}-{% endif %}
+      </dd>
+    </dl>
+    <p class="hint" style="margin:0;">Contact them directly. If the person may be in danger, call the police (100 / 112 in India).</p>
+  </section>
+</div>
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Reported vs seen</h2>
+  </div>
+  {% if comparison_rows %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Detail</th>
+          <th>You reported</th>
+          <th>Seen in this sighting</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in comparison_rows %}
+        <tr>
+          <td><strong>{{ row['label'] }}</strong></td>
+          <td>{{ row['reported'] or '-' }}</td>
+          <td>
+            {{ row['seen'] or '-' }}
+            {% if row['is_same'] %}
+            <span class="badge badge-approved" style="margin-left:.35rem;">✓ same</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="hint" style="margin:0;">No overlapping clothing or physical attributes were provided to compare.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">More details from the reporter</h2>
+  </div>
+  <dl class="kv-list">
+    {% if sighting.get('clothing_description') %}<dt>Clothing</dt><dd>{{ sighting['clothing_description'] }}</dd>{% endif %}
+    {% if sighting.get('appearance_details') %}<dt>Appearance</dt><dd>{{ sighting['appearance_details'] }}</dd>{% endif %}
+    {% if sighting.get('activities_observed') %}<dt>Activities</dt><dd>{{ sighting['activities_observed'] }}</dd>{% endif %}
+    {% if sighting.get('description') %}<dt>Description</dt><dd>{{ sighting['description'] }}</dd>{% endif %}
+    {% for e in extras %}<dt>{{ e['label'] }}</dt><dd>{{ e['value'] }}</dd>{% endfor %}
+    {% for ce in case_extras %}<dt>{{ ce['label'] }} (case)</dt><dd>{{ ce['value'] }}</dd>{% endfor %}
+  </dl>
+  {% if not (sighting.get('clothing_description') or sighting.get('appearance_details') or sighting.get('activities_observed') or sighting.get('description') or extras or case_extras) %}
+  <p class="hint" style="margin:0;">No additional details provided.</p>
+  {% endif %}
+</section>
+
+{% if alert['verification_status'] == 'pending' %}
+<div class="action-bar sticky-mobile-actions">
+  <span style="font-weight:600; color:var(--color-navy);">Do these photos show the same person?</span>
+  <div style="display:flex; gap:.65rem; flex-wrap:wrap;">
+    <form method="post" action="{{ url_for('alerts.alert_decide', match_id=alert['match_id'], action='confirm') }}"
+      onsubmit="return confirm('Confirm that this sighting shows the same person?');">
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <button type="submit" class="btn btn-primary">Yes, same person</button>
+    </form>
+    <form method="post" action="{{ url_for('alerts.alert_decide', match_id=alert['match_id'], action='reject') }}">
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <button type="submit" class="btn btn-outline-danger">Not the same person</button>
+    </form>
+  </div>
+</div>
+{% elif alert['verification_status'] == 'confirmed' %}
+<div class="alert-success" style="margin-bottom:1.25rem; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.75rem;">
+  <strong>You confirmed this match</strong>
+  <div style="display:flex; gap:.6rem; flex-wrap:wrap; align-items:center;">
+    {% if case['status'] in ('approved', 'pending') %}
+    <form method="post" action="{{ url_for('cases.case_resolve', case_id=alert['case_id']) }}"
+      onsubmit="return confirm('Mark this case as resolved? Resolved cases will be removed from the active dashboard.');">
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <button type="submit" class="btn btn-primary btn-sm">Mark case as resolved</button>
+    </form>
+    {% endif %}
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('cases.case_detail', case_id=alert['case_id']) }}">View case</a>
+  </div>
+</div>
+{% else %}
+<div class="action-bar">
+  <span>Marked as not the same person</span>
+  <form method="post" action="{{ url_for('alerts.alert_reopen', match_id=alert['match_id']) }}">
+    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+    <button type="submit" class="btn btn-secondary btn-sm">Undo</button>
+  </form>
+</div>
+{% endif %}
+
+<nav style="display:flex; gap:.65rem; flex-wrap:wrap; align-items:center; justify-content:space-between; padding-top:.5rem;">
+  <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
+    {% if prev_id %}
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('alerts.alert_detail', match_id=prev_id) }}">&larr; Previous match</a>
+    {% endif %}
+    {% if next_id %}
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('alerts.alert_detail', match_id=next_id) }}">Next match &rarr;</a>
+    {% endif %}
+  </div>
+  <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('alerts.alert_list') }}">Back to all matches</a>
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('cases.case_detail', case_id=alert['case_id']) }}">View case</a>
+  </div>
+</nav>
+
+<div id="match-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Image preview">
+  <button type="button" id="match-lightbox-close" class="lightbox-close">Close</button>
+  <img id="match-lightbox-img" src="" alt="Full-size preview">
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var box = document.getElementById('match-lightbox');
+    var boxImg = document.getElementById('match-lightbox-img');
+    var closeBtn = document.getElementById('match-lightbox-close');
+    if (box && boxImg) {
+      document.querySelectorAll('[data-lightbox-img]').forEach(function (img) {
+        img.addEventListener('click', function () {
+          boxImg.src = img.src;
+          box.classList.add('is-open');
+        });
+      });
+      function closeLightbox() {
+        box.classList.remove('is-open');
+        boxImg.src = '';
+      }
+      box.addEventListener('click', function (e) {
+        if (e.target === box || e.target === closeBtn) closeLightbox();
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && box.classList.contains('is-open')) closeLightbox();
+      });
+    }
+  })();
+</script>
+{% if sighting.get('latitude') is not none and sighting.get('longitude') is not none %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  (function () {
+    var mapEl = document.getElementById('alert-detail-map');
+    if (!mapEl || typeof L === 'undefined') {
+      if (mapEl) mapEl.style.display = 'none';
+      return;
+    }
+    var point = {{ [sighting['latitude'], sighting['longitude']]|tojson }};
+    var map = L.map(mapEl).setView(point, 15);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    L.marker(point).addTo(map);
+  })();
+</script>
+{% endif %}
+{% endblock %}

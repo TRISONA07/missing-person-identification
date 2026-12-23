@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
@@ -52,6 +55,21 @@
       <input id="location-input" name="location" maxlength="200" required
         placeholder="e.g. Near Central Bus Stand gate 2, MG Road"
         value="{{ form.get('location', '') }}">
+    </div>
+
+    <div style="margin-top:1.1rem; padding-top:1rem; border-top:1px solid var(--color-border);">
+      <label style="display:block; margin-bottom:.45rem;">Where was the person seen? (optional)</label>
+      <input type="hidden" name="latitude" id="sighting-lat" value="{{ form.get('latitude', '') }}">
+      <input type="hidden" name="longitude" id="sighting-lng" value="{{ form.get('longitude', '') }}">
+
+      <div id="sighting-map-toolbar" class="map-toolbar">
+        <button type="button" id="use-current-location" class="btn btn-secondary btn-sm">Use my current location</button>
+        <button type="button" id="clear-location" class="btn btn-secondary btn-sm">Clear location</button>
+        <span id="map-coords-text" class="map-coords">No pin selected</span>
+      </div>
+
+      <div id="sighting-map" class="map-box" aria-label="Map to pin sighting location"></div>
+      <div id="sighting-map-status" class="hint" style="margin-top:.45rem;">Click anywhere on the map to drop or move a pin.</div>
     </div>
   </section>
 
@@ -136,4 +154,111 @@
     <a class="btn btn-secondary btn-lg" href="{{ url_for('cases.dashboard') }}">Cancel</a>
   </div>
 </form>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  (function () {
+    var mapEl = document.getElementById('sighting-map');
+    var toolbarEl = document.getElementById('sighting-map-toolbar');
+    var statusEl = document.getElementById('sighting-map-status');
+    var coordsEl = document.getElementById('map-coords-text');
+    var latInput = document.getElementById('sighting-lat');
+    var lngInput = document.getElementById('sighting-lng');
+    var useBtn = document.getElementById('use-current-location');
+    var clearBtn = document.getElementById('clear-location');
+
+    if (typeof L === 'undefined') {
+      if (mapEl) mapEl.style.display = 'none';
+      if (toolbarEl) toolbarEl.style.display = 'none';
+      if (statusEl) statusEl.textContent = 'Map unavailable. You can still submit without a location.';
+      return;
+    }
+
+    var map = L.map(mapEl).setView([20.59, 78.96], 5);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    var marker = null;
+
+    function setPin(lat, lng, zoom) {
+      var latFixed = Number(lat).toFixed(6);
+      var lngFixed = Number(lng).toFixed(6);
+      latInput.value = latFixed;
+      lngInput.value = lngFixed;
+      coordsEl.textContent = 'Pinned: ' + latFixed + ', ' + lngFixed;
+      if (marker) {
+        marker.setLatLng([lat, lng]);
+      } else {
+        marker = L.marker([lat, lng]).addTo(map);
+      }
+      if (typeof zoom === 'number') {
+        map.setView([lat, lng], zoom);
+      }
+    }
+
+    function clearPin() {
+      latInput.value = '';
+      lngInput.value = '';
+      coordsEl.textContent = 'No pin selected';
+      if (marker) {
+        map.removeLayer(marker);
+        marker = null;
+      }
+    }
+
+    if (latInput.value && lngInput.value) {
+      var initLat = parseFloat(latInput.value);
+      var initLng = parseFloat(lngInput.value);
+      if (!isNaN(initLat) && !isNaN(initLng)) {
+        setPin(initLat, initLng, 15);
+      }
+    } else if (navigator.geolocation && navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'geolocation' }).then(function (perm) {
+        if (perm.state === 'granted') {
+          navigator.geolocation.getCurrentPosition(function (pos) {
+            if (!marker) {
+              map.setView([pos.coords.latitude, pos.coords.longitude], 13);
+            }
+          });
+        }
+      }).catch(function () {});
+    }
+
+    map.on('click', function (e) {
+      setPin(e.latlng.lat, e.latlng.lng);
+      statusEl.textContent = 'Location pinned. Click anywhere else on the map to adjust.';
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        clearPin();
+        statusEl.textContent = 'Location cleared. Click anywhere on the map to drop or move a pin.';
+      });
+    }
+
+    if (useBtn) {
+      useBtn.addEventListener('click', function () {
+        if (!navigator.geolocation) {
+          statusEl.textContent = 'Geolocation is not supported by your browser.';
+          return;
+        }
+        statusEl.textContent = 'Detecting your current location...';
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {
+            setPin(pos.coords.latitude, pos.coords.longitude, 15);
+            statusEl.textContent = 'Centered on your current location.';
+          },
+          function () {
+            statusEl.textContent = 'Could not access your location. You can click the map manually or submit without a pin.';
+          },
+          { enableHighAccuracy: true, timeout: 8000 }
+        );
+      });
+    }
+  })();
+</script>
 {% endblock %}

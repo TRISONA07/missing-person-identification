@@ -14,77 +14,83 @@
   These are AI suggestions only. A person must compare the photos and decide.
 </div>
 
+<nav class="filter-tabs" aria-label="Filter matches by status">
+  {% for key, label in [('pending', 'Pending'), ('confirmed', 'Confirmed'), ('rejected', 'Rejected'), ('all', 'All')] %}
+  <a class="filter-tab {{ 'is-active' if status_filter == key else '' }}"
+    href="{{ url_for('alerts.alert_list', status=key) }}">
+    <span>{{ label }}</span>
+    <span style="opacity:.75;">({{ counts[key] }})</span>
+  </a>
+  {% endfor %}
+</nav>
+
 {% if alerts %}
-<section class="card">
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Missing person</th>
-          <th>Sighting</th>
-          <th>Similarity</th>
-          <th>Status</th>
-          <th>Decision</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for a in alerts %}
-        <tr>
-          <td>
-            <div style="display:flex; align-items:center; gap:.65rem;">
-              <img class="thumb" src="{{ url_for('sightings.media', filename=a['case_photo']) }}" alt="{{ a['case_name'] }}">
-              <a href="{{ url_for('cases.case_detail', case_id=a['case_id']) }}"><strong>{{ a['case_name'] }}</strong></a>
-            </div>
-          </td>
-          <td>
-            {% if a['frame_path'] %}
-              <img style="max-height:200px; border-radius:var(--radius-sm); border:1px solid var(--color-border);"
-                src="{{ url_for('sightings.media', filename=a['frame_path']) }}" alt="Suspected match"><br>
-              <small style="color:var(--color-teal-dark); font-weight:600;">Green box = suspected match</small><br>
-              {% if a['frame_time_sec'] is not none %}
-              {% set tsec = a['frame_time_sec']|int %}
-              <small class="hint">at {{ tsec // 60 }}m {{ "%02d"|format(tsec % 60) }}s into the video</small><br>
-              {% endif %}
-            {% elif a['s_type'] == 'image' %}
-              <img class="thumb" style="height:90px; width:auto;"
-                src="{{ url_for('sightings.media', filename=a['s_media']) }}" alt="Sighting image"><br>
-            {% else %}
-              <span class="badge badge-resolved">video</span><br>
-            {% endif %}
-            <span class="hint">{{ a['s_location'] or '' }} {{ a['s_time'] or '' }}</span>
-          </td>
-          <td><strong>{{ "%.3f"|format(a['similarity_score']) }}</strong></td>
-          <td>
-            {% if a['verification_status'] == 'confirmed' %}
-            <span class="badge badge-approved">confirmed</span>
-            {% elif a['verification_status'] == 'rejected' %}
-            <span class="badge badge-rejected">rejected</span>
-            {% else %}
-            <span class="badge badge-pending">pending</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if a['verification_status'] == 'pending' %}
-            <div style="display:flex; gap:.45rem; flex-wrap:wrap;">
-              <form method="post" action="{{ url_for('alerts.alert_decide', match_id=a['match_id'], action='confirm') }}"
-                onsubmit="return confirm('Confirm this match as the same person?');">
-                <button type="submit" class="btn btn-primary btn-sm">Same person</button>
-              </form>
-              <form method="post" action="{{ url_for('alerts.alert_decide', match_id=a['match_id'], action='reject') }}">
-                <button type="submit" class="btn btn-outline-danger btn-sm">Not same</button>
-              </form>
-            </div>
-            {% else %}
-            -
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
+<div class="alerts-grid">
+  {% for a in alerts %}
+  <article class="alert-card">
+    <div class="alert-card-thumbs">
+      <img src="{{ url_for('sightings.media', filename=a['case_photo']) }}" alt="{{ a['case_name'] }}">
+      {% if a['frame_path'] %}
+      <img src="{{ url_for('sightings.media', filename=a['frame_path']) }}" alt="Matched sighting face">
+      {% elif a['s_type'] == 'image' and a['s_media'] %}
+      <img src="{{ url_for('sightings.media', filename=a['s_media']) }}" alt="Sighting image">
+      {% else %}
+      <div class="thumb-placeholder">Video sighting</div>
+      {% endif %}
+    </div>
+
+    <div class="alert-card-body">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:.5rem; margin-bottom:.45rem; flex-wrap:wrap;">
+        <h3 style="margin:0; font-size:1.04rem;">
+          <a href="{{ url_for('cases.case_detail', case_id=a['case_id']) }}">{{ a['case_name'] }}</a>
+        </h3>
+        <div>
+          {% if a['verification_status'] == 'confirmed' %}
+          <span class="badge badge-approved">Confirmed</span>
+          {% elif a['verification_status'] == 'rejected' %}
+          <span class="badge badge-rejected">Not same</span>
+          {% else %}
+          <span class="badge badge-urgent">NEW</span>
+          {% endif %}
+        </div>
+      </div>
+
+      <p style="margin:0 0 .4rem; font-size:.9rem; font-weight:600; color:var(--color-navy);">
+        {{ a['similarity_label'] }} · {{ "%.2f"|format(a['similarity_score']) }}
+      </p>
+
+      <p class="hint" style="margin:0 0 .3rem;">
+        {{ a['s_location'] or 'Location not specified' }}{% if a['when_display'] %} · {{ a['when_display'] }}{% endif %}
+      </p>
+
+      {% if a['frame_time_sec'] is not none %}
+      {% set tsec = a['frame_time_sec']|int %}
+      <p class="hint" style="margin:0 0 .25rem;">at {{ tsec // 60 }}m {{ "%02d"|format(tsec % 60) }}s into the video</p>
+      {% endif %}
+
+      {% if a['from_recheck'] %}
+      <p class="hint" style="margin:0;">Found in a sighting uploaded before you reported this case.</p>
+      {% endif %}
+    </div>
+
+    <div class="alert-card-footer">
+      <span class="hint" style="margin:0;">Match #{{ a['match_id'] }}</span>
+      <a class="btn btn-primary btn-sm" href="{{ url_for('alerts.alert_detail', match_id=a['match_id']) }}">Review match</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
 {% else %}
-<div class="empty-state">No matches yet.</div>
+<div class="empty-state">
+  {% if status_filter == 'pending' %}
+  No matches waiting for review.
+  {% elif status_filter == 'confirmed' %}
+  No confirmed matches yet.
+  {% elif status_filter == 'rejected' %}
+  No rejected matches.
+  {% else %}
+  No matches yet.
+  {% endif %}
+</div>
 {% endif %}
 {% endblock %}

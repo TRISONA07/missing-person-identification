@@ -41,6 +41,7 @@ MISSING_PERSON_CASE_COLUMNS = [
     ("reporter_name", "TEXT"),
     ("reporter_phone", "TEXT"),
     ("reporter_relationship", "TEXT"),
+    ("consent_confirmed", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 SIGHTING_COLUMNS = [
@@ -50,10 +51,19 @@ SIGHTING_COLUMNS = [
     ("description", "TEXT"),
     ("contact_name", "TEXT"),
     ("contact_phone", "TEXT"),
+    ("latitude", "REAL"),
+    ("longitude", "REAL"),
+    ("processing_status", "TEXT NOT NULL DEFAULT 'done'"),
+    ("processing_note", "TEXT"),
+]
+
+MATCH_ALERT_COLUMNS = [
+    ("notified", "INTEGER NOT NULL DEFAULT 0"),
+    ("from_recheck", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
-def _migrate_sighting_table(conn):
+def _migrate_sighting_table(conn, changes):
     has_sighting = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sighting'"
     ).fetchone()
@@ -77,9 +87,14 @@ def _migrate_sighting_table(conn):
                 case_id              INTEGER REFERENCES missing_person_case(case_id),
                 clothing_description TEXT,
                 appearance_details   TEXT,
+                activities_observed  TEXT,
                 description          TEXT,
                 contact_name         TEXT,
                 contact_phone        TEXT,
+                latitude             REAL,
+                longitude            REAL,
+                processing_status    TEXT NOT NULL DEFAULT 'done',
+                processing_note      TEXT,
                 created_at           TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )"""
         )
@@ -88,7 +103,10 @@ def _migrate_sighting_table(conn):
             "submitted_by", "case_id", "description", "contact_phone", "created_at",
         ]
         copy_cols = [c for c in common if c in existing_cols]
-        for extra in ("clothing_description", "appearance_details", "contact_name"):
+        for extra in (
+            "clothing_description", "appearance_details", "activities_observed",
+            "contact_name", "latitude", "longitude", "processing_status", "processing_note",
+        ):
             if extra in existing_cols:
                 copy_cols.append(extra)
         col_list = ", ".join(copy_cols)
@@ -96,20 +114,27 @@ def _migrate_sighting_table(conn):
         conn.execute("DROP TABLE sighting")
         conn.execute("ALTER TABLE sighting_migrated RENAME TO sighting")
         conn.execute("PRAGMA foreign_keys = ON")
+        changes.append("Rebuilt sighting table with nullable media and migration columns")
     else:
         for col_name, col_type in SIGHTING_COLUMNS:
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE sighting ADD COLUMN {col_name} {col_type}")
+                changes.append(f"Added sighting.{col_name}")
 
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS sighting_media (
-            media_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-            sighting_id INTEGER NOT NULL REFERENCES sighting(sighting_id) ON DELETE CASCADE,
-            media       TEXT NOT NULL,
-            media_type  TEXT NOT NULL CHECK (media_type IN ('image', 'video')),
-            created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )"""
-    )
+    has_sighting_media = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sighting_media'"
+    ).fetchone()
+    if not has_sighting_media:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS sighting_media (
+                media_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                sighting_id INTEGER NOT NULL REFERENCES sighting(sighting_id) ON DELETE CASCADE,
+                media       TEXT NOT NULL,
+                media_type  TEXT NOT NULL CHECK (media_type IN ('image', 'video')),
+                created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )"""
+        )
+        changes.append("Created table sighting_media")
     conn.execute(
         """INSERT INTO sighting_media (sighting_id, media, media_type)
            SELECT s.sighting_id, s.media, s.media_type
@@ -121,14 +146,15 @@ def _migrate_sighting_table(conn):
 
 
 def migrate_db(db=None):
-    """Apply non-destructive schema updates to an existing SQLite database."""
+    """Apply non-destructive, idempotent schema updates to an existing SQLite database."""
     conn = db or get_db()
     has_cases = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='missing_person_case'"
     ).fetchone()
     if not has_cases:
-        return
+        return []
 
+    changes = []
     existing_cols = {
         row["name"]
         for row in conn.execute("PRAGMA table_info(missing_person_case)").fetchall()
@@ -136,16 +162,22 @@ def migrate_db(db=None):
     for col_name, col_type in MISSING_PERSON_CASE_COLUMNS:
         if col_name not in existing_cols:
             conn.execute(f"ALTER TABLE missing_person_case ADD COLUMN {col_name} {col_type}")
+            changes.append(f"Added missing_person_case.{col_name}")
 
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS case_photo (
-            photo_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-            case_id    INTEGER NOT NULL REFERENCES missing_person_case(case_id) ON DELETE CASCADE,
-            filename   TEXT NOT NULL,
-            is_primary INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )"""
-    )
+    has_case_photo = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_photo'"
+    ).fetchone()
+    if not has_case_photo:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS case_photo (
+                photo_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id    INTEGER NOT NULL REFERENCES missing_person_case(case_id) ON DELETE CASCADE,
+                filename   TEXT NOT NULL,
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )"""
+        )
+        changes.append("Created table case_photo")
     conn.execute(
         """INSERT INTO case_photo (case_id, filename, is_primary)
            SELECT c.case_id, c.photo, 1
@@ -153,8 +185,39 @@ def migrate_db(db=None):
            WHERE c.photo IS NOT NULL AND c.photo != ''
              AND NOT EXISTS (SELECT 1 FROM case_photo p WHERE p.case_id = c.case_id)"""
     )
-    _migrate_sighting_table(conn)
+
+    _migrate_sighting_table(conn, changes)
+
+    has_match_alert = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_alert'"
+    ).fetchone()
+    if has_match_alert:
+        alert_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(match_alert)").fetchall()
+        }
+        for col_name, col_type in MATCH_ALERT_COLUMNS:
+            if col_name not in alert_cols:
+                conn.execute(f"ALTER TABLE match_alert ADD COLUMN {col_name} {col_type}")
+                changes.append(f"Added match_alert.{col_name}")
+
+    has_case_face = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_face'"
+    ).fetchone()
+    if not has_case_face:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS case_face (
+                face_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id      INTEGER NOT NULL REFERENCES missing_person_case(case_id) ON DELETE CASCADE,
+                source_photo TEXT,
+                embedding    BLOB NOT NULL,
+                created_at   TEXT DEFAULT CURRENT_TIMESTAMP
+            )"""
+        )
+        changes.append("Created table case_face")
+
     conn.commit()
+    return changes
 
 
 @click.command("init-db")
@@ -167,12 +230,24 @@ def init_db_command():
     click.echo("Database initialised.")
 
 
+@click.command("migrate")
+@with_appcontext
+def migrate_command():
+    """Apply idempotent schema migrations to the existing database."""
+    changes = migrate_db()
+    if changes:
+        for item in changes:
+            click.echo(item)
+    else:
+        click.echo("Database already up to date.")
+
+
 @click.command("migrate-db")
 @with_appcontext
 def migrate_db_command():
     """Apply non-destructive schema migrations to the existing database."""
-    migrate_db()
-    click.echo("Database migrated.")
+    changes = migrate_db()
+    click.echo("Database migrated." if changes else "Database already up to date.")
 
 
 @click.command("make-admin")
@@ -189,7 +264,7 @@ def make_admin_command(email):
 @click.command("reindex-faces")
 @with_appcontext
 def reindex_faces_command():
-    """Recompute float32 face embeddings for all active cases."""
+    """Rebuild case_face and face_data embeddings for all active cases."""
     from . import matching
     db = get_db()
     rows = db.execute(
@@ -197,17 +272,23 @@ def reindex_faces_command():
     ).fetchall()
     succeeded = 0
     failed = 0
+    total_faces = 0
     for row in rows:
-        if matching.index_case(db, row["case_id"]):
+        n_faces = matching.index_case(db, row["case_id"])
+        if n_faces:
             succeeded += 1
+            total_faces += n_faces
         else:
             failed += 1
-    click.echo(f"Reindexed {len(rows)} active case(s): {succeeded} succeeded, {failed} failed.")
+    click.echo(
+        f"Reindexed {len(rows)} active case(s): {succeeded} succeeded, {failed} failed ({total_faces} face(s))."
+    )
 
 
 def init_app(app):
     app.teardown_appcontext(close_db)
     app.cli.add_command(init_db_command)
+    app.cli.add_command(migrate_command)
     app.cli.add_command(migrate_db_command)
     app.cli.add_command(make_admin_command)
     app.cli.add_command(reindex_faces_command)

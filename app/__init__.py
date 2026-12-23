@@ -1,7 +1,7 @@
 """Application factory: builds and configures the Flask app."""
 import os
 
-from flask import Flask
+from flask import Flask, g
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -14,6 +14,7 @@ def create_app(test_config=None):
         UPLOAD_DIR=os.path.join(BASE_DIR, "uploads"),
         MAX_CONTENT_LENGTH=200 * 1024 * 1024,  # 200 MB uploads
         FACE_THRESHOLD=float(os.environ.get("FACE_THRESHOLD", 0.363)),
+        SIGHTING_LOOKBACK_DAYS=int(os.environ.get("SIGHTING_LOOKBACK_DAYS", 90)),
     )
     if test_config:
         app.config.update(test_config)
@@ -29,4 +30,21 @@ def create_app(test_config=None):
     app.register_blueprint(sightings.bp)
     app.register_blueprint(alerts.bp)
     app.add_url_rule("/", endpoint="index", view_func=auth.index)
+
+    @app.context_processor
+    def inject_pending_matches():
+        if not getattr(g, "user", None):
+            return {"pending_matches": 0}
+        try:
+            count = db.get_db().execute(
+                """SELECT COUNT(*) FROM match_alert a
+                   JOIN missing_person_case c ON c.case_id = a.case_id
+                   WHERE a.verification_status = 'pending'
+                     AND c.reported_by = ?""",
+                (g.user["user_id"],),
+            ).fetchone()[0]
+            return {"pending_matches": int(count)}
+        except Exception:
+            return {"pending_matches": 0}
+
     return app
