@@ -1,0 +1,438 @@
+{% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Edit Case #{{ case['case_id'] }}: {{ case['name'] }}</h1>
+    <p class="page-subtitle">Update missing-person details or photographs. You can edit this case only once.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('cases.case_detail', case_id=case['case_id']) }}">Back to Case</a>
+  </div>
+</div>
+
+<div class="alert alert-warning" role="status" style="margin-bottom:1.25rem;">
+  <strong>One-time edit notice:</strong> You can edit this case only once. Please check everything before saving.
+</div>
+
+<form method="post" enctype="multipart/form-data" class="form-stack"
+  onsubmit="return confirm('Save these changes? You can edit this case only once.');">
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">1</span> Basic information</h2>
+      <span class="badge badge-resolved">Name required</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field form-field-full">
+        <label for="mp-name">Full name *</label>
+        <input id="mp-name" name="name" maxlength="120" placeholder="Enter full legal or commonly known name"
+          value="{{ form.get('name', '') or '' }}" required>
+      </div>
+      <div class="form-field">
+        <label for="mp-age">Age</label>
+        <input id="mp-age" type="number" name="age" min="0" max="120" placeholder="e.g. 24"
+          value="{{ form.get('age', '') if form.get('age') is not none else '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-gender">Gender</label>
+        <select id="mp-gender" name="gender">
+          <option value="">-- Optional --</option>
+          {% for gopt in ['Female', 'Male', 'Other'] %}
+          <option value="{{ gopt }}" {{ 'selected' if form.get('gender') == gopt }}>{{ gopt }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">2</span> Physical description</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="mp-height">Height</label>
+        <input id="mp-height" name="height" maxlength="60" placeholder="e.g. 5 ft 6 in / 168 cm"
+          value="{{ form.get('height', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-body">Body type</label>
+        <input id="mp-body" name="body_type" maxlength="60" placeholder="e.g. Slim, medium, athletic, heavy"
+          value="{{ form.get('body_type', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-skin">Skin tone</label>
+        <input id="mp-skin" name="skin_tone" maxlength="60" placeholder="e.g. Fair, medium, olive, dark"
+          value="{{ form.get('skin_tone', '') or '' }}">
+      </div>
+      <div class="form-field form-field-full">
+        <label for="mp-marks">Distinguishing marks (scars, tattoos, birthmarks)</label>
+        <textarea id="mp-marks" name="distinguishing_marks" rows="2" maxlength="500"
+          placeholder="Describe location and appearance of any scars, tattoos, or birthmarks">{{ form.get('distinguishing_marks', '') or '' }}</textarea>
+      </div>
+      <div class="form-field form-field-full">
+        <label for="mp-features">Other identifying features</label>
+        <textarea id="mp-features" name="other_identifying_features" rows="2" maxlength="500"
+          placeholder="e.g. Braces, glasses, beard, limp, speech pattern">{{ form.get('other_identifying_features', '') or '' }}</textarea>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">3</span> Clothing details</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field form-field-full">
+        <label for="mp-clothing">Type of clothing worn</label>
+        <input id="mp-clothing" name="clothing_type" maxlength="120" placeholder="e.g. T-shirt and jeans, school uniform, kurta"
+          value="{{ form.get('clothing_type', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-top">Shirt / top colour</label>
+        <input id="mp-top" name="top_color" maxlength="60" placeholder="e.g. Navy blue"
+          value="{{ form.get('top_color', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-bottom">Trousers / bottoms colour</label>
+        <input id="mp-bottom" name="bottom_color" maxlength="60" placeholder="e.g. Black"
+          value="{{ form.get('bottom_color', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-footwear">Footwear</label>
+        <input id="mp-footwear" name="footwear" maxlength="100" placeholder="e.g. White sneakers, brown sandals"
+          value="{{ form.get('footwear', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-accessories">Accessories</label>
+        <input id="mp-accessories" name="accessories" maxlength="250" placeholder="e.g. Watch, glasses, cap, backpack"
+          value="{{ form.get('accessories', '') or '' }}">
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">4</span> Last-seen information</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="mp-dt">Date and time last seen</label>
+        <input id="mp-dt" type="datetime-local" name="last_seen_datetime" value="{{ form.get('last_seen_datetime', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-loc">Exact location last seen</label>
+        <input id="mp-loc" name="last_known_location" maxlength="250" placeholder="Street, landmark, area, city"
+          value="{{ form.get('last_known_location', form.get('location', '')) or '' }}">
+      </div>
+      <div class="form-field form-field-full">
+        <label for="mp-circ">Circumstances of disappearance</label>
+        <textarea id="mp-circ" name="circumstances" rows="3" maxlength="1500"
+          placeholder="What happened around the time they were last seen?">{{ form.get('circumstances', '') or '' }}</textarea>
+      </div>
+    </div>
+
+    <div id="case-map-picker" style="margin-top:1.15rem; padding-top:1rem; border-top:1px solid var(--color-border);">
+      <label style="display:block; margin-bottom:.45rem;">Pin the last seen location on the map</label>
+      <input type="hidden" name="latitude" id="case-lat" value="{{ form.get('latitude', '') or '' }}">
+      <input type="hidden" name="longitude" id="case-lng" value="{{ form.get('longitude', '') or '' }}">
+
+      <div class="map-toolbar">
+        <input type="text" id="case-map-search-input" placeholder="Search city, street, or landmark..."
+          style="flex:1 1 220px;" aria-label="Search map location">
+        <button type="button" id="case-map-search-btn" class="btn btn-secondary btn-sm">Search</button>
+        <button type="button" id="case-map-geolocate" class="btn btn-secondary btn-sm">Use my current location</button>
+        <button type="button" id="case-map-clear" class="btn btn-secondary btn-sm">Clear pin</button>
+      </div>
+
+      <ul id="case-map-results" class="search-results-list" style="display:none;"></ul>
+      <div id="case-map" class="map-box" aria-label="Map to pin last seen location"></div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:.65rem; margin-top:.6rem;">
+        <label style="display:inline-flex; align-items:center; gap:.45rem; font-weight:500; cursor:pointer;">
+          <input type="checkbox" name="approximate" value="1" style="width:auto;"
+            {{ 'checked' if form.get('approximate') }}>
+          <span>Show only an approximate location on the public map</span>
+        </label>
+        <span id="case-map-coords" class="hint" style="margin:0;">No pin selected</span>
+      </div>
+      <div id="case-map-status" class="hint" style="margin-top:.3rem;">Click the map or search above to place a draggable pin.</div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">5</span> Additional information</h2>
+      <span class="badge badge-resolved">Optional</span>
+    </div>
+    <div class="form-grid">
+      <div class="form-field form-field-full">
+        <label for="mp-belongings">Belongings carried</label>
+        <input id="mp-belongings" name="belongings" maxlength="500" placeholder="e.g. Phone, wallet, school bag, ID card"
+          value="{{ form.get('belongings', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-other">Other relevant details</label>
+        <textarea id="mp-other" name="other_details" rows="2" maxlength="1000"
+          placeholder="Languages spoken, medical conditions, frequent places">{{ form.get('other_details', '') or '' }}</textarea>
+      </div>
+      <div class="form-field">
+        <label for="mp-notes">Anything else you want to mention (optional)</label>
+        <textarea id="mp-notes" name="additional_notes" rows="2" maxlength="2000"
+          placeholder="Any additional notes for investigators or community">{{ form.get('additional_notes', '') or '' }}</textarea>
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill">6</span> Contact information</h2>
+      <span class="badge badge-approved">Restricted to owner &amp; staff</span>
+    </div>
+    <p class="hint" style="margin-bottom:.9rem;">Reporter contact details are never displayed publicly on the dashboard and are visible only to you and authorized/admin staff.</p>
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="mp-rname">Reporter's name</label>
+        <input id="mp-rname" name="reporter_name" maxlength="120" placeholder="Your full name"
+          value="{{ form.get('reporter_name', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-rphone">Phone number</label>
+        <input id="mp-rphone" name="reporter_phone" maxlength="30" placeholder="e.g. +91 98765 43210"
+          value="{{ form.get('reporter_phone', '') or '' }}">
+      </div>
+      <div class="form-field">
+        <label for="mp-rrel">Relationship with the missing person</label>
+        <input id="mp-rrel" name="reporter_relationship" maxlength="80" placeholder="e.g. Parent, sibling, friend"
+          value="{{ form.get('reporter_relationship', '') or '' }}">
+      </div>
+    </div>
+  </section>
+
+  <section class="form-section form-section-prominent" data-case-photo-manager data-max-photos="{{ max_photos }}">
+    <div class="form-section-header">
+      <h2 class="form-section-title"><span class="step-pill step-pill-teal">7</span> Photographs *</h2>
+      <span class="badge badge-pending">JPG / PNG · Max {{ max_photos }} photos total</span>
+    </div>
+
+    <div data-photo-removed-inputs>
+      {% for pid in removed_ids %}
+      <input type="hidden" name="remove_photo" value="{{ pid }}">
+      {% endfor %}
+    </div>
+
+    {% if photos %}
+    <p class="hint" style="margin-bottom:.5rem;">Existing photographs (click &times; to mark for removal on save):</p>
+    <div class="photo-thumb-grid" data-photo-existing-grid style="margin-bottom:1rem;">
+      {% for p in photos %}
+      {% set is_rm = p['photo_id'] in removed_ids %}
+      <div class="photo-thumb-card {{ 'is-removing' if is_rm }}" data-photo-id="{{ p['photo_id'] }}">
+        <button type="button" class="thumb-remove-btn" data-existing-remove aria-label="Remove photo" {{ 'hidden' if is_rm }}>&times;</button>
+        <img src="{{ url_for('sightings.media', filename=p['filename']) }}" alt="Existing case photo">
+        <div class="thumb-caption">{{ p['filename'] }}</div>
+        <div class="thumb-actions">
+          {% if p['is_primary'] %}
+          <span class="badge badge-approved">Main photo</span>
+          {% else %}
+          <span class="hint" style="margin:0;">Existing</span>
+          {% endif %}
+          <span class="badge badge-rejected" data-existing-removing-tag {{ 'hidden' if not is_rm }}>Will be removed</span>
+          <button type="button" class="thumb-link-btn" data-existing-undo {{ 'hidden' if not is_rm }}>Undo</button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <input type="file" name="photo" id="case-edit-photo-input" accept="image/*" multiple class="sr-only" data-photo-real-input>
+    <input type="file" accept="image/*" multiple class="sr-only" data-photo-picker-input>
+
+    <div class="photo-manager-toolbar">
+      <button type="button" class="btn btn-secondary btn-sm" data-photo-add-btn>+ Add more photos</button>
+      <span class="hint" style="margin:0;" data-photo-count></span>
+    </div>
+
+    <div class="upload-dropzone" data-photo-dropzone>
+      <div class="upload-dropzone-icon" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+          <circle cx="8.5" cy="8.5" r="1.5" />
+          <polyline points="21 15 16 10 5 21" />
+        </svg>
+      </div>
+      <div class="upload-dropzone-title">Drag and drop new photographs here, or click to browse</div>
+      <div class="upload-dropzone-sub">Up to {{ max_photos }} photos total (existing + new), each JPG/PNG under 10 MB.</div>
+    </div>
+
+    <div class="field-error" data-photo-error></div>
+    <div class="photo-thumb-grid" data-photo-new-grid></div>
+  </section>
+
+  <div style="display:flex; gap:.75rem; flex-wrap:wrap; align-items:center;">
+    <button type="submit" class="btn btn-primary btn-lg">Save changes</button>
+    <a class="btn btn-secondary btn-lg" href="{{ url_for('cases.case_detail', case_id=case['case_id']) }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  (function () {
+    var pickerEl = document.getElementById('case-map-picker');
+    var mapEl = document.getElementById('case-map');
+    var statusEl = document.getElementById('case-map-status');
+    var coordsEl = document.getElementById('case-map-coords');
+    var latInput = document.getElementById('case-lat');
+    var lngInput = document.getElementById('case-lng');
+    var searchInput = document.getElementById('case-map-search-input');
+    var searchBtn = document.getElementById('case-map-search-btn');
+    var resultsEl = document.getElementById('case-map-results');
+    var geoBtn = document.getElementById('case-map-geolocate');
+    var clearBtn = document.getElementById('case-map-clear');
+
+    if (typeof L === 'undefined') {
+      if (pickerEl) pickerEl.style.display = 'none';
+      return;
+    }
+
+    var map = L.map(mapEl).setView([20.59, 78.96], 5);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    var marker = null;
+
+    function updateFields(lat, lng) {
+      var latFixed = Number(lat).toFixed(6);
+      var lngFixed = Number(lng).toFixed(6);
+      latInput.value = latFixed;
+      lngInput.value = lngFixed;
+      coordsEl.textContent = 'Pin: ' + latFixed + ', ' + lngFixed;
+    }
+
+    function setPin(lat, lng, zoom) {
+      updateFields(lat, lng);
+      if (marker) {
+        marker.setLatLng([lat, lng]);
+      } else {
+        marker = L.marker([lat, lng], { draggable: true }).addTo(map);
+        marker.on('dragend', function () {
+          var pos = marker.getLatLng();
+          updateFields(pos.lat, pos.lng);
+        });
+      }
+      if (typeof zoom === 'number') {
+        map.setView([lat, lng], zoom);
+      }
+    }
+
+    function clearPin() {
+      latInput.value = '';
+      lngInput.value = '';
+      coordsEl.textContent = 'No pin selected';
+      if (marker) {
+        map.removeLayer(marker);
+        marker = null;
+      }
+    }
+
+    if (latInput.value && lngInput.value) {
+      var initLat = parseFloat(latInput.value);
+      var initLng = parseFloat(lngInput.value);
+      if (!isNaN(initLat) && !isNaN(initLng)) {
+        setPin(initLat, initLng, 15);
+      }
+    }
+
+    map.on('click', function (e) {
+      setPin(e.latlng.lat, e.latlng.lng);
+      statusEl.textContent = 'Pin placed. Drag the marker or click elsewhere to adjust.';
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        clearPin();
+        statusEl.textContent = 'Pin cleared.';
+      });
+    }
+
+    if (geoBtn) {
+      geoBtn.addEventListener('click', function () {
+        if (!navigator.geolocation) {
+          statusEl.textContent = 'Geolocation is not supported by your browser.';
+          return;
+        }
+        statusEl.textContent = 'Detecting your current location...';
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {
+            setPin(pos.coords.latitude, pos.coords.longitude, 15);
+            statusEl.textContent = 'Pinned to your current location.';
+          },
+          function () {
+            statusEl.textContent = 'Could not access your location. Search or click the map instead.';
+          },
+          { enableHighAccuracy: true, timeout: 8000 }
+        );
+      });
+    }
+
+    function runSearch() {
+      var q = (searchInput.value || '').trim();
+      if (!q) return;
+      resultsEl.innerHTML = '';
+      resultsEl.style.display = 'none';
+      statusEl.textContent = 'Searching...';
+
+      fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q=' + encodeURIComponent(q))
+        .then(function (resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.json();
+        })
+        .then(function (items) {
+          if (!Array.isArray(items) || !items.length) {
+            statusEl.textContent = 'No places found. Try another search or click the map.';
+            return;
+          }
+          items.slice(0, 5).forEach(function (item) {
+            var li = document.createElement('li');
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = item.display_name || (item.lat + ', ' + item.lon);
+            btn.addEventListener('click', function () {
+              setPin(parseFloat(item.lat), parseFloat(item.lon), 15);
+              resultsEl.style.display = 'none';
+              statusEl.textContent = 'Pinned search result. Drag marker to fine-tune.';
+            });
+            li.appendChild(btn);
+            resultsEl.appendChild(li);
+          });
+          resultsEl.style.display = 'block';
+          statusEl.textContent = 'Select a search result below.';
+        })
+        .catch(function () {
+          statusEl.textContent = 'Search unavailable, click the map instead.';
+        });
+    }
+
+    if (searchBtn) {
+      searchBtn.addEventListener('click', runSearch);
+    }
+    if (searchInput) {
+      searchInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          runSearch();
+        }
+      });
+    }
+  })();
+</script>
+{% endblock %}

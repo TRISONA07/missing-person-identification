@@ -1,5 +1,5 @@
 """Sighting submission, AI matching integration, match verification, and protected media serving."""
-import math
+import threading
 import traceback
 
 from flask import (Blueprint, abort, current_app, flash, g, redirect,
@@ -31,24 +31,15 @@ def clean(value, limit):
     return value or None
 
 
-def parse_coordinates(raw_lat, raw_lng):
-    """Parse optional latitude/longitude pair. Returns (lat, lng, is_invalid)."""
-    lat_str = (raw_lat or "").strip()
-    lng_str = (raw_lng or "").strip()
-    if not lat_str and not lng_str:
-        return None, None, False
-    if not lat_str or not lng_str:
-        return None, None, True
-    try:
-        lat = float(lat_str)
-        lng = float(lng_str)
-    except (ValueError, TypeError):
-        return None, None, True
-    if math.isnan(lat) or math.isinf(lat) or math.isnan(lng) or math.isinf(lng):
-        return None, None, True
-    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
-        return None, None, True
-    return lat, lng, False
+def start_video_matching(app, sighting_id):
+    """Spawn a daemon thread to analyze uploaded video sighting frames."""
+    t = threading.Thread(
+        target=matching.run_video_matching,
+        args=(app, sighting_id),
+        daemon=True,
+    )
+    t.start()
+    return t
 
 
 @bp.route("/sightings/new", methods=["GET", "POST"])
@@ -126,18 +117,16 @@ def sighting_new():
                 marks = ", ".join("?" for _ in values)
                 primary_media, primary_type = saved_items[0]
 
-                lat, lng, coord_invalid = parse_coordinates(
-                    request.form.get("latitude"), request.form.get("longitude")
-                )
-                if coord_invalid:
-                    flash("Location was invalid and was not saved.")
+                image_items = [item for item in saved_items if item[1] == "image"]
+                video_items = [item for item in saved_items if item[1] == "video"]
+                proc_status = "queued" if video_items else "done"
 
                 cur = db.execute(
                     f"""INSERT INTO sighting
-                        (media, media_type, location, date_time, submitted_by, case_id, latitude, longitude, {cols})
-                        VALUES (?,?,?,?,?,?,?,?,{marks})""",
+                        (media, media_type, location, date_time, submitted_by, case_id, processing_status, {cols})
+                        VALUES (?,?,?,?,?,?,?,{marks})""",
                     (primary_media, primary_type, location, date_time,
-                     g.user["user_id"], case_id, lat, lng, *values.values()),
+                     g.user["user_id"], case_id, proc_status, *values.values()),
                 )
                 sighting_id = cur.lastrowid
 
@@ -148,26 +137,27 @@ def sighting_new():
                     )
                 db.commit()
 
-                image_items = [item for item in saved_items if item[1] == "image"]
-                video_items = [item for item in saved_items if item[1] == "video"]
-
                 total_matches = 0
                 match_error = None
-                try:
-                    if image_items:
+                if image_items:
+                    try:
                         total_matches += matching.match_image_sighting(db, sighting_id)
-                    if video_items:
-                        total_matches += matching.match_video_sighting(db, sighting_id)
-                except Exception as exc:
-                    traceback.print_exc()
-                    match_error = str(exc)
+                    except Exception as exc:
+                        traceback.print_exc()
+                        match_error = str(exc)
+
+                if video_items:
+                    start_video_matching(current_app._get_current_object(), sighting_id)
 
                 if match_error:
                     msg = f"Sighting saved, but face matching failed: {match_error}"
                     flash(msg)
                     analysis = {"status": "engine_unavailable", "message": msg}
                 elif total_matches > 0:
-                    flash(f"{total_matches} potential match(es) sent for verification.")
+                    msg = f"{total_matches} potential match(es) sent for verification."
+                    if video_items:
+                        msg += " Video matching is running in the background."
+                    flash(msg)
                     analysis = {
                         "status": "matches_found",
                         "message": (
@@ -175,6 +165,10 @@ def sighting_new():
                             "All AI matches require human verification and are NOT confirmed identities."
                         ),
                     }
+                elif video_items:
+                    msg = "Sighting submitted. Video matching is running in the background."
+                    flash(msg)
+                    analysis = {"status": "queued", "message": msg}
                 else:
                     flash("Sighting submitted. No match found.")
                     analysis = {

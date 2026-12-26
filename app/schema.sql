@@ -1,4 +1,5 @@
 DROP TABLE IF EXISTS match_alert;
+DROP TABLE IF EXISTS sighting_face;
 DROP TABLE IF EXISTS case_face;
 DROP TABLE IF EXISTS face_data;
 DROP TABLE IF EXISTS sighting_detail;
@@ -46,6 +47,15 @@ CREATE TABLE missing_person_case (
     status                     TEXT NOT NULL DEFAULT 'pending'
                                CHECK (status IN ('pending', 'approved', 'rejected', 'resolved')),
     consent_confirmed          INTEGER NOT NULL DEFAULT 0,
+    latitude                   REAL,
+    longitude                  REAL,
+    location_precision         TEXT NOT NULL DEFAULT 'exact'
+                               CHECK (location_precision IN ('exact', 'approx')),
+    geocoded                   INTEGER NOT NULL DEFAULT 0,
+    index_status               TEXT NOT NULL DEFAULT 'done'
+                               CHECK (index_status IN ('queued', 'indexing', 'done', 'no_face', 'failed')),
+    edit_count                 INTEGER NOT NULL DEFAULT 0,
+    edited_at                  TEXT,
     reported_by                INTEGER NOT NULL REFERENCES users(user_id),
     created_at                 TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -109,6 +119,15 @@ CREATE TABLE case_face (
     created_at   TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE sighting_face (
+    face_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    sighting_id    INTEGER NOT NULL REFERENCES sighting(sighting_id) ON DELETE CASCADE,
+    embedding      BLOB NOT NULL,
+    box            TEXT,
+    frame_time_sec REAL,
+    source_media   TEXT
+);
+
 CREATE TABLE match_alert (
     match_id            INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id             INTEGER NOT NULL REFERENCES missing_person_case(case_id),
@@ -122,3 +141,5 @@ CREATE TABLE match_alert (
     notified            INTEGER NOT NULL DEFAULT 0,
     from_recheck        INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_match_case_sighting ON match_alert(case_id, sighting_id);

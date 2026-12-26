@@ -1,18 +1,30 @@
 """SQLite connection handling and CLI commands."""
+import json
 import os
 import sqlite3
+import time
+import urllib.parse
+import urllib.request
 
 import click
 from flask.cli import with_appcontext
 from flask import current_app, g
 
 
+def open_db(db_path=None):
+    """Open a standalone SQLite connection configured for WAL and foreign keys."""
+    path = db_path or current_app.config["DATABASE"]
+    conn = sqlite3.connect(path, timeout=30)
+    conn.row_factory = sqlite3.Row  # rows behave like dicts
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
 def get_db():
     """One connection per request, stored on Flask's `g`."""
     if "db" not in g:
-        g.db = sqlite3.connect(current_app.config["DATABASE"])
-        g.db.row_factory = sqlite3.Row  # rows behave like dicts
-        g.db.execute("PRAGMA foreign_keys = ON")
+        g.db = open_db()
     return g.db
 
 
@@ -42,6 +54,13 @@ MISSING_PERSON_CASE_COLUMNS = [
     ("reporter_phone", "TEXT"),
     ("reporter_relationship", "TEXT"),
     ("consent_confirmed", "INTEGER NOT NULL DEFAULT 0"),
+    ("latitude", "REAL"),
+    ("longitude", "REAL"),
+    ("location_precision", "TEXT NOT NULL DEFAULT 'exact'"),
+    ("geocoded", "INTEGER NOT NULL DEFAULT 0"),
+    ("index_status", "TEXT NOT NULL DEFAULT 'done'"),
+    ("edit_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("edited_at", "TEXT"),
 ]
 
 SIGHTING_COLUMNS = [
@@ -216,6 +235,65 @@ def migrate_db(db=None):
         )
         changes.append("Created table case_face")
 
+    has_sighting_face = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sighting_face'"
+    ).fetchone()
+    if not has_sighting_face:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS sighting_face (
+                face_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                sighting_id    INTEGER NOT NULL REFERENCES sighting(sighting_id) ON DELETE CASCADE,
+                embedding      BLOB NOT NULL,
+                box            TEXT,
+                frame_time_sec REAL,
+                source_media   TEXT
+            )"""
+        )
+        changes.append("Created table sighting_face")
+    else:
+        sf_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(sighting_face)").fetchall()
+        }
+        if "source_media" not in sf_cols:
+            conn.execute("ALTER TABLE sighting_face ADD COLUMN source_media TEXT")
+            changes.append("Added sighting_face.source_media")
+
+    if has_match_alert:
+        dedup_cur = conn.execute(
+            """DELETE FROM match_alert
+               WHERE match_id NOT IN (
+                   SELECT m1.match_id
+                   FROM match_alert m1
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM match_alert m2
+                       WHERE m2.case_id = m1.case_id
+                         AND m2.sighting_id = m1.sighting_id
+                         AND (
+                             (m2.verification_status != 'pending') > (m1.verification_status != 'pending')
+                             OR (
+                                 (m2.verification_status != 'pending') = (m1.verification_status != 'pending')
+                                 AND (
+                                     m2.similarity_score > m1.similarity_score
+                                     OR (m2.similarity_score = m1.similarity_score AND m2.match_id < m1.match_id)
+                                 )
+                             )
+                         )
+                   )
+               )"""
+        )
+        if dedup_cur.rowcount:
+            changes.append(f"Removed {dedup_cur.rowcount} duplicate match_alert row(s)")
+
+        has_ux = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ux_match_case_sighting'"
+        ).fetchone()
+        if not has_ux:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_match_case_sighting ON match_alert(case_id, sighting_id)"
+            )
+            changes.append("Created unique index ux_match_case_sighting")
+
     conn.commit()
     return changes
 
@@ -285,6 +363,78 @@ def reindex_faces_command():
     )
 
 
+def nominatim_search(query, countrycodes=None):
+    """Query OpenStreetMap Nominatim for a single place name. Returns (lat, lng) or None."""
+    params = {"format": "json", "limit": 1, "q": query}
+    if countrycodes:
+        params["countrycodes"] = countrycodes
+    url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(params)
+    contact = os.environ.get("GEOCODER_CONTACT", "unknown")
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": f"MissingPersonProject/1.0 ({contact})"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data:
+        return None
+    return float(data[0]["lat"]), float(data[0]["lon"])
+
+
+def geocode_missing_cases(db, search_fn=None, sleep_fn=None, delay=1.0):
+    """Geocode unresolved cases that have location text but no coordinates.
+    Returns (found, not_found, errors)."""
+    search = search_fn or nominatim_search
+    sleeper = sleep_fn or time.sleep
+    countrycodes = os.environ.get("GEOCODER_COUNTRY", "").strip() or None
+
+    rows = db.execute(
+        """SELECT case_id, last_known_location
+           FROM missing_person_case
+           WHERE status IN ('approved', 'pending')
+             AND last_known_location IS NOT NULL
+             AND TRIM(last_known_location) != ''
+             AND latitude IS NULL
+           ORDER BY case_id"""
+    ).fetchall()
+
+    found = 0
+    not_found = 0
+    errors = 0
+    for idx, row in enumerate(rows):
+        if idx > 0 and delay > 0:
+            sleeper(delay)
+        try:
+            coords = search(row["last_known_location"], countrycodes=countrycodes)
+        except Exception:
+            errors += 1
+            continue
+        if not coords:
+            not_found += 1
+            continue
+        lat, lng = float(coords[0]), float(coords[1])
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+            errors += 1
+            continue
+        db.execute(
+            """UPDATE missing_person_case
+               SET latitude=?, longitude=?, geocoded=1, location_precision='approx'
+               WHERE case_id=?""",
+            (lat, lng, row["case_id"]),
+        )
+        db.commit()
+        found += 1
+    return found, not_found, errors
+
+
+@click.command("geocode-cases")
+@with_appcontext
+def geocode_cases_command():
+    """Geocode unresolved cases missing map coordinates via Nominatim."""
+    found, not_found, errors = geocode_missing_cases(get_db())
+    click.echo(f"Geocoded cases: {found} found, {not_found} not found, {errors} errors.")
+
+
 def init_app(app):
     app.teardown_appcontext(close_db)
     app.cli.add_command(init_db_command)
@@ -292,3 +442,4 @@ def init_app(app):
     app.cli.add_command(migrate_db_command)
     app.cli.add_command(make_admin_command)
     app.cli.add_command(reindex_faces_command)
+    app.cli.add_command(geocode_cases_command)

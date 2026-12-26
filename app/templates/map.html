@@ -1,0 +1,404 @@
+{% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Active Cases Map</h1>
+    <p class="page-subtitle">Last-seen locations of active missing-person cases. Approximate locations are offset for safety.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('cases.dashboard') }}">Dashboard</a>
+    <a class="btn btn-primary" href="{{ url_for('cases.case_new') }}">+ Report missing person</a>
+  </div>
+</div>
+
+<div class="map-page-layout">
+  <aside class="map-sidebar" aria-label="Map filters and cases">
+    <details class="collapsible-card" open>
+      <summary>
+        <span>Filters</span>
+        <span id="map-filter-count" class="hint" style="margin:0;"></span>
+      </summary>
+      <div class="collapsible-body" style="display:flex; flex-direction:column; gap:.65rem; padding:.85rem;">
+        <input type="text" id="map-q" placeholder="Search name or place..." aria-label="Search name or place">
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:.5rem;">
+          <select id="map-gender" aria-label="Gender">
+            <option value="">All genders</option>
+            <option value="Female">Female</option>
+            <option value="Male">Male</option>
+            <option value="Other">Other</option>
+          </select>
+          <select id="map-days" aria-label="Missing within">
+            <option value="">Missing: any time</option>
+            <option value="7">Within 7 days</option>
+            <option value="30">Within 30 days</option>
+            <option value="90">Within 90 days</option>
+          </select>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:.5rem;">
+          <input type="number" id="map-age-min" min="0" max="120" placeholder="Min age" aria-label="Min age">
+          <input type="number" id="map-age-max" min="0" max="120" placeholder="Max age" aria-label="Max age">
+        </div>
+
+        <div style="display:flex; gap:.45rem; flex-wrap:wrap; align-items:center;">
+          <button type="button" id="map-near-me" class="btn btn-secondary btn-sm">Near me</button>
+          <select id="map-radius" style="width:auto; flex:1;" aria-label="Radius in km">
+            <option value="5">5 km</option>
+            <option value="10" selected>10 km</option>
+            <option value="25">25 km</option>
+            <option value="50">50 km</option>
+          </select>
+          <button type="button" id="map-reset" class="btn btn-secondary btn-sm">Reset filters</button>
+        </div>
+        <div id="map-near-status" class="hint" style="margin:0;"></div>
+      </div>
+    </details>
+
+    <div id="map-case-list" class="map-case-list"></div>
+    <div id="map-list-empty" class="hint" style="display:none; text-align:center; padding:.75rem;">
+      No matching cases with map locations.
+    </div>
+
+    {% if no_location_cases %}
+    <details class="collapsible-card">
+      <summary>
+        <span>{{ no_location_cases|length }} case{{ '' if no_location_cases|length == 1 else 's' }} have no map location</span>
+      </summary>
+      <div class="collapsible-body" style="padding:.75rem;">
+        <ul style="margin:0; padding-left:1.1rem; display:flex; flex-direction:column; gap:.35rem;">
+          {% for nc in no_location_cases %}
+          <li>
+            <a href="{{ nc['url'] }}">{{ nc['name'] }}</a>
+            {% if nc['place'] %}<span class="hint">— {{ nc['place'] }}</span>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </details>
+    {% endif %}
+  </aside>
+
+  <section class="map-main">
+    <div id="map-offline-banner" class="alert-info" style="display:none; margin-bottom:0;">
+      Map unavailable. The list below still works.
+    </div>
+    <div id="map-empty-banner" class="alert-info" style="display:none; margin-bottom:0;">
+      No cases have a map location yet.
+    </div>
+    <div id="cases-map-canvas" class="map-box map-canvas-lg" aria-label="Missing person cases map"></div>
+    <div class="map-legend">
+      <span class="map-legend-item"><span class="map-dot" style="background:#DC2626;"></span> &le; 7 days missing</span>
+      <span class="map-legend-item"><span class="map-dot" style="background:#EA580C;"></span> &le; 30 days missing</span>
+      <span class="map-legend-item"><span class="map-dot" style="background:#64748B;"></span> &gt; 30 days missing</span>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script>
+  (function () {
+    var CASES = {{ map_cases|tojson }};
+    var FOCUS_CASE_ID = {{ focus_case_id|tojson }};
+
+    var mapEl = document.getElementById('cases-map-canvas');
+    var offlineBanner = document.getElementById('map-offline-banner');
+    var emptyBanner = document.getElementById('map-empty-banner');
+    var listEl = document.getElementById('map-case-list');
+    var listEmptyEl = document.getElementById('map-list-empty');
+    var countEl = document.getElementById('map-filter-count');
+
+    var qEl = document.getElementById('map-q');
+    var genderEl = document.getElementById('map-gender');
+    var daysEl = document.getElementById('map-days');
+    var ageMinEl = document.getElementById('map-age-min');
+    var ageMaxEl = document.getElementById('map-age-max');
+    var nearBtn = document.getElementById('map-near-me');
+    var radiusEl = document.getElementById('map-radius');
+    var resetBtn = document.getElementById('map-reset');
+    var nearStatusEl = document.getElementById('map-near-status');
+
+    var userLoc = null;
+    var leafletAvailable = (typeof L !== 'undefined');
+    var map = null;
+    var clusterGroup = null;
+    var markersById = {};
+    var itemsById = {};
+
+    if (!leafletAvailable) {
+      if (mapEl) mapEl.style.display = 'none';
+      if (offlineBanner) offlineBanner.style.display = 'block';
+    } else {
+      map = L.map(mapEl).setView([20.59, 78.96], 5);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap contributors'
+      }).addTo(map);
+      clusterGroup = (typeof L.markerClusterGroup === 'function')
+        ? L.markerClusterGroup()
+        : L.layerGroup();
+      clusterGroup.addTo(map);
+      if (!CASES.length && emptyBanner) {
+        emptyBanner.style.display = 'block';
+      }
+    }
+
+    function haversineKm(lat1, lng1, lat2, lng2) {
+      var R = 6371;
+      var dLat = (lat2 - lat1) * Math.PI / 180;
+      var dLng = (lng2 - lng1) * Math.PI / 180;
+      var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function colorClass(days) {
+      if (days <= 7) return 'is-red';
+      if (days <= 30) return 'is-orange';
+      return 'is-grey';
+    }
+
+    function buildPopup(c) {
+      var root = document.createElement('div');
+      root.style.minWidth = '190px';
+
+      var img = document.createElement('img');
+      img.src = c.photo_url;
+      img.alt = c.name;
+      img.style.cssText = 'width:100%; height:110px; object-fit:cover; border-radius:6px; margin-bottom:6px; display:block;';
+      root.appendChild(img);
+
+      var title = document.createElement('strong');
+      title.textContent = c.name;
+      title.style.display = 'block';
+      root.appendChild(title);
+
+      var meta = document.createElement('div');
+      var ageText = (c.age !== null && c.age !== undefined) ? String(c.age) : '?';
+      var genderText = c.gender || 'Unknown';
+      meta.textContent = ageText + ', ' + genderText;
+      meta.style.fontSize = '0.85em';
+      root.appendChild(meta);
+
+      var daysElNode = document.createElement('div');
+      daysElNode.textContent = 'Missing for ' + c.days_missing + ' day' + (c.days_missing === 1 ? '' : 's');
+      daysElNode.style.fontSize = '0.85em';
+      root.appendChild(daysElNode);
+
+      if (c.place) {
+        var placeNode = document.createElement('div');
+        placeNode.textContent = c.place;
+        placeNode.style.cssText = 'font-size:0.82em; color:#64748B; margin-top:2px;';
+        root.appendChild(placeNode);
+      }
+
+      var actions = document.createElement('div');
+      actions.style.cssText = 'display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;';
+      var viewA = document.createElement('a');
+      viewA.href = c.url;
+      viewA.className = 'btn btn-secondary btn-sm';
+      viewA.textContent = 'View case';
+      actions.appendChild(viewA);
+
+      var sightA = document.createElement('a');
+      sightA.href = c.sighting_url;
+      sightA.className = 'btn btn-primary btn-sm';
+      sightA.textContent = 'Report a sighting';
+      actions.appendChild(sightA);
+
+      root.appendChild(actions);
+      return root;
+    }
+
+    function selectItem(caseId) {
+      Object.keys(itemsById).forEach(function (id) {
+        itemsById[id].classList.toggle('is-selected', Number(id) === Number(caseId));
+      });
+      var el = itemsById[caseId];
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function focusCase(caseId) {
+      selectItem(caseId);
+      if (!leafletAvailable) return;
+      var marker = markersById[caseId];
+      if (!marker) return;
+      if (typeof clusterGroup.zoomToShowLayer === 'function') {
+        clusterGroup.zoomToShowLayer(marker, function () {
+          marker.openPopup();
+        });
+      } else {
+        map.setView(marker.getLatLng(), 15);
+        marker.openPopup();
+      }
+    }
+
+    function render(initial) {
+      var q = (qEl.value || '').trim().toLowerCase();
+      var g = genderEl.value;
+      var maxDays = daysEl.value ? parseInt(daysEl.value, 10) : null;
+      var ageMin = ageMinEl.value !== '' ? parseInt(ageMinEl.value, 10) : null;
+      var ageMax = ageMaxEl.value !== '' ? parseInt(ageMaxEl.value, 10) : null;
+      var radiusKm = parseFloat(radiusEl.value || '10');
+
+      var filtered = CASES.map(function (c) {
+        var dist = userLoc ? haversineKm(userLoc.lat, userLoc.lng, c.lat, c.lng) : null;
+        return { data: c, dist: dist };
+      }).filter(function (entry) {
+        var c = entry.data;
+        if (q) {
+          var hay = (c.name + ' ' + (c.place || '')).toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        if (g && c.gender !== g) return false;
+        if (maxDays !== null && c.days_missing > maxDays) return false;
+        if (ageMin !== null && (c.age === null || c.age < ageMin)) return false;
+        if (ageMax !== null && (c.age === null || c.age > ageMax)) return false;
+        if (userLoc && entry.dist > radiusKm) return false;
+        return true;
+      });
+
+      if (userLoc) {
+        filtered.sort(function (a, b) { return a.dist - b.dist; });
+      }
+
+      countEl.textContent = 'Showing ' + filtered.length + ' of ' + CASES.length + ' case' + (CASES.length === 1 ? '' : 's');
+      listEl.innerHTML = '';
+      itemsById = {};
+      listEmptyEl.style.display = filtered.length ? 'none' : 'block';
+
+      if (leafletAvailable) {
+        clusterGroup.clearLayers();
+        markersById = {};
+      }
+
+      var bounds = [];
+      filtered.forEach(function (entry) {
+        var c = entry.data;
+        var card = document.createElement('div');
+        card.className = 'map-case-item';
+
+        var img = document.createElement('img');
+        img.src = c.photo_url;
+        img.alt = c.name;
+        card.appendChild(img);
+
+        var info = document.createElement('div');
+        info.style.minWidth = '0';
+        var title = document.createElement('strong');
+        title.textContent = c.name;
+        title.style.display = 'block';
+        info.appendChild(title);
+
+        var sub = document.createElement('div');
+        sub.className = 'hint';
+        sub.style.margin = '2px 0';
+        sub.textContent = (c.age !== null && c.age !== undefined ? c.age + ' yrs' : 'Age ?') +
+                          (c.gender ? ' · ' + c.gender : '') +
+                          ' · ' + c.days_missing + 'd missing';
+        info.appendChild(sub);
+
+        if (c.place) {
+          var placeEl = document.createElement('div');
+          placeEl.className = 'hint';
+          placeEl.style.margin = '0';
+          placeEl.textContent = c.place;
+          info.appendChild(placeEl);
+        }
+
+        if (entry.dist !== null) {
+          var distEl = document.createElement('div');
+          distEl.style.cssText = 'font-size:0.78rem; color:var(--color-teal-dark); font-weight:600; margin-top:2px;';
+          distEl.textContent = entry.dist.toFixed(1) + ' km away';
+          info.appendChild(distEl);
+        }
+
+        card.appendChild(info);
+        card.addEventListener('click', function () {
+          focusCase(c.id);
+        });
+        listEl.appendChild(card);
+        itemsById[c.id] = card;
+
+        if (leafletAvailable) {
+          var dot = document.createElement('div');
+          dot.className = 'map-case-dot ' + colorClass(c.days_missing);
+          var icon = L.divIcon({
+            className: '',
+            html: dot.outerHTML,
+            iconSize: [18, 18],
+            iconAnchor: [9, 9]
+          });
+          var marker = L.marker([c.lat, c.lng], { icon: icon });
+          marker.bindPopup(buildPopup(c));
+          marker.on('click', function () {
+            selectItem(c.id);
+          });
+          clusterGroup.addLayer(marker);
+          markersById[c.id] = marker;
+          bounds.push([c.lat, c.lng]);
+        }
+      });
+
+      if (leafletAvailable) {
+        if (initial && FOCUS_CASE_ID && markersById[FOCUS_CASE_ID]) {
+          focusCase(FOCUS_CASE_ID);
+        } else if (bounds.length > 1) {
+          map.fitBounds(L.latLngBounds(bounds), { padding: [35, 35] });
+        } else if (bounds.length === 1) {
+          map.setView(bounds[0], 14);
+        } else {
+          map.setView([20.59, 78.96], 5);
+        }
+      }
+    }
+
+    [qEl, genderEl, daysEl, ageMinEl, ageMaxEl, radiusEl].forEach(function (el) {
+      el.addEventListener('input', function () { render(false); });
+      el.addEventListener('change', function () { render(false); });
+    });
+
+    nearBtn.addEventListener('click', function () {
+      if (!navigator.geolocation) {
+        nearStatusEl.textContent = 'Geolocation is not supported by your browser.';
+        return;
+      }
+      nearStatusEl.textContent = 'Getting your location...';
+      navigator.geolocation.getCurrentPosition(
+        function (pos) {
+          userLoc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          nearStatusEl.textContent = 'Sorted by distance within ' + radiusEl.value + ' km.';
+          render(false);
+        },
+        function () {
+          nearStatusEl.textContent = 'Location permission denied or unavailable.';
+        },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    });
+
+    resetBtn.addEventListener('click', function () {
+      qEl.value = '';
+      genderEl.value = '';
+      daysEl.value = '';
+      ageMinEl.value = '';
+      ageMaxEl.value = '';
+      userLoc = null;
+      nearStatusEl.textContent = '';
+      render(false);
+    });
+
+    render(true);
+  })();
+</script>
+{% endblock %}

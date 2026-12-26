@@ -5,6 +5,7 @@ Recognizer: SFace  (turns an aligned face into a 128-number embedding)
 Two faces are "similar" when the cosine similarity of their embeddings is high.
 """
 import os
+import threading
 import urllib.request
 
 import numpy as np
@@ -22,6 +23,7 @@ MIN_DETECT_SCORE = 0.8   # ignore weak "faces"
 
 _detector = None
 _recognizer = None
+_model_lock = threading.Lock()
 
 
 def _model_path(key):
@@ -40,11 +42,21 @@ def _model_path(key):
 def _load_models():
     global _detector, _recognizer
     if _detector is None:
-        import cv2
-        _detector = cv2.FaceDetectorYN.create(
-            _model_path("detector"), "", (320, 320), MIN_DETECT_SCORE, 0.3, 5000)
-        _recognizer = cv2.FaceRecognizerSF.create(_model_path("recognizer"), "")
+        with _model_lock:
+            if _detector is None:
+                import cv2
+                _detector = cv2.FaceDetectorYN.create(
+                    _model_path("detector"), "", (320, 320), MIN_DETECT_SCORE, 0.3, 5000)
+                _recognizer = cv2.FaceRecognizerSF.create(_model_path("recognizer"), "")
     return _detector, _recognizer
+
+
+def warm_up():
+    """Preload face detection & recognition models in the background."""
+    try:
+        _load_models()
+    except Exception:
+        pass
 
 
 def read_image(path):

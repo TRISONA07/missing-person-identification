@@ -9,11 +9,29 @@ PNG = bytes.fromhex("89504e470d0a1a0a")  # tiny fake PNG header, enough for uplo
 
 
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
+    from app import cases, sightings
+
     app = create_app({"TESTING": True,
                       "DATABASE": str(tmp_path / "test.db"),
                       "UPLOAD_DIR": str(tmp_path / "uploads")})
     app.test_cli_runner().invoke(args=["init-db"])
+
+    orig_start_case = cases.start_case_indexing
+    orig_start_video = sightings.start_video_matching
+
+    def sync_case_indexing(app_obj, case_id):
+        t = orig_start_case(app_obj, case_id)
+        t.join(timeout=10)
+        return t
+
+    def sync_video_matching(app_obj, sighting_id):
+        t = orig_start_video(app_obj, sighting_id)
+        t.join(timeout=10)
+        return t
+
+    monkeypatch.setattr(cases, "start_case_indexing", sync_case_indexing)
+    monkeypatch.setattr(sightings, "start_video_matching", sync_video_matching)
     return app
 
 
@@ -573,7 +591,7 @@ def test_sighting_image_and_video_single_pipeline_no_decode_error(app, client, m
         },
     )
     assert r_bad_vid.status_code == 302
-    assert "Sighting submitted. No match found." in client.get(r_bad_vid.location).get_data(as_text=True)
+    assert "Video matching is running in the background." in client.get(r_bad_vid.location).get_data(as_text=True)
 
     # Video matching picks best frame and records frame_time_sec (displayed as 0m 12s)
     class FakeCap:
@@ -745,39 +763,15 @@ def test_sighting_map_coordinates_trail_ordering_and_privacy(app, client, monkey
         data={"name": "Trail Person", "photo": (io.BytesIO(PNG), "tp.png")},
     )
 
-    # 3) Invalid coordinates (lat=999, or only one coordinate) save sighting WITHOUT coordinates & flash warning
+    # 3) Sighting form no longer has map/coordinates; POST ignores any submitted latitude/longitude
     client.get("/logout")
     register_and_login(client, email="spotter1@x.com", name="Spotter One")
+    s_form_html = client.get("/sightings/new").get_data(as_text=True)
+    assert "Use my current location" not in s_form_html
+    assert 'name="latitude"' not in s_form_html
 
-    for bad_coords in (
-        {"latitude": "999", "longitude": "78.9"},
-        {"latitude": "17.44", "longitude": ""},
-        {"latitude": "abc", "longitude": "78.9"},
-    ):
-        res_bad = client.post(
-            "/sightings/new",
-            content_type="multipart/form-data",
-            data={
-                "case_id": "1",
-                "location": "Bad Pin Place",
-                "sighting_date": "2026-12-20",
-                "sighting_time": "10:00",
-                "media": (io.BytesIO(PNG), "bad.png"),
-                **bad_coords,
-            },
-            follow_redirects=True,
-        )
-        assert res_bad.status_code == 200
-        assert "Location was invalid and was not saved." in res_bad.get_data(as_text=True)
-
-    with app.app_context():
-        rows = get_db().execute("SELECT sighting_id, latitude, longitude FROM sighting ORDER BY sighting_id").fetchall()
-        assert len(rows) == 3
-        for r in rows:
-            assert r["latitude"] is None and r["longitude"] is None
-
-    # 4) Submit two sightings with valid coordinates OUT OF chronological order
-    # First submitted: later time (18:00), later spot
+    # 4) Submit two sightings OUT OF chronological order and populate coordinates on DB rows
+    # (preserving owner-only Sighting trail testing on case_detail)
     r_late = client.post(
         "/sightings/new",
         content_type="multipart/form-data",
@@ -793,7 +787,6 @@ def test_sighting_map_coordinates_trail_ordering_and_privacy(app, client, monkey
     )
     assert r_late.status_code == 302
 
-    # Second submitted: earlier time (09:30), first spot -> should appear FIRST in trail!
     r_early = client.post(
         "/sightings/new",
         content_type="multipart/form-data",
@@ -802,12 +795,18 @@ def test_sighting_map_coordinates_trail_ordering_and_privacy(app, client, monkey
             "location": "First Spot",
             "sighting_date": "2026-12-20",
             "sighting_time": "09:30",
-            "latitude": "17.412300",
-            "longitude": "78.456700",
             "media": (io.BytesIO(PNG), "early.png"),
         },
     )
     assert r_early.status_code == 302
+
+    with app.app_context():
+        db = get_db()
+        # Sighting form does NOT store coordinates on POST /sightings/new
+        assert db.execute("SELECT latitude FROM sighting WHERE sighting_id=1").fetchone()["latitude"] is None
+        db.execute("UPDATE sighting SET latitude=17.451200, longitude=78.382100 WHERE sighting_id=1")
+        db.execute("UPDATE sighting SET latitude=17.412300, longitude=78.456700 WHERE sighting_id=2")
+        db.commit()
 
     # Uploader sees read-only map on their sighting detail page
     uploader_detail = client.get(r_early.location).get_data(as_text=True)
@@ -830,13 +829,12 @@ def test_sighting_map_coordinates_trail_ordering_and_privacy(app, client, monkey
     assert "Pinned Location" not in staff_sight_html
     assert "17.4123" not in staff_sight_html
 
-    # 6) Case owner confirms match on the late sighting (sighting 4) and views Sighting trail
+    # 6) Case owner confirms match on the late sighting (sighting 1) and views Sighting trail
     client.get("/logout")
     client.post("/login", data=dict(email="trail_owner@x.com", password="secret1"))
-    # Confirm alert for sighting 4 (first valid-coord sighting -> match_id=4)
     with app.app_context():
         m_row = get_db().execute(
-            "SELECT match_id FROM match_alert WHERE case_id=1 AND sighting_id=4"
+            "SELECT match_id FROM match_alert WHERE case_id=1 AND sighting_id=1"
         ).fetchone()
         assert m_row is not None
         mid = m_row["match_id"]
@@ -1032,12 +1030,15 @@ def test_alert_detail_review_reopen_status_tabs_and_same_tag(app, client, monkey
             "media": (io.BytesIO(PNG), "spot.png"),
         },
     )
-    # Create a second rejected alert on case 1 to test status tab filtering
+    # Create a second sighting + rejected alert on case 1 to test status tab filtering
     with app.app_context():
         db = get_db()
         db.execute(
+            "INSERT INTO sighting (location, date_time, submitted_by) VALUES ('North Station', '2026-12-24 16:00', 2)"
+        )
+        db.execute(
             """INSERT INTO match_alert (case_id, sighting_id, similarity_score, verification_status)
-               VALUES (1, 1, 0.45, 'rejected')"""
+               VALUES (1, 2, 0.45, 'rejected')"""
         )
         db.commit()
 
@@ -1086,3 +1087,473 @@ def test_alert_detail_review_reopen_status_tabs_and_same_tag(app, client, monkey
     reopen_html = reopen_res.get_data(as_text=True)
     assert "Yes, same person" in reopen_html
     assert '<span class="badge">1</span>' in reopen_html
+
+
+def test_case_coordinates_map_page_approx_privacy_and_geocode_cases(app, client, monkeypatch, tmp_path):
+    import json
+    import re
+    import sqlite3
+    from app import db as db_mod
+    from app.db import get_db
+
+    # 1) migrate twice on a legacy DB missing new missing_person_case columns
+    legacy_db = tmp_path / "legacy_case_geo.db"
+    c = sqlite3.connect(legacy_db)
+    c.executescript(
+        """
+        CREATE TABLE users (user_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, phone TEXT, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'public');
+        CREATE TABLE missing_person_case (case_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, photo TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'approved', reported_by INTEGER NOT NULL);
+        CREATE TABLE sighting (sighting_id INTEGER PRIMARY KEY AUTOINCREMENT, media TEXT, media_type TEXT, location TEXT, date_time TEXT, submitted_by INTEGER NOT NULL, case_id INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE match_alert (match_id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL, sighting_id INTEGER NOT NULL, similarity_score REAL NOT NULL, verification_status TEXT DEFAULT 'pending');
+        """
+    )
+    c.close()
+    legacy_app = create_app({"TESTING": True, "DATABASE": str(legacy_db), "UPLOAD_DIR": str(tmp_path / "up_geo")})
+    runner = legacy_app.test_cli_runner()
+    assert runner.invoke(args=["migrate"]).exit_code == 0
+    assert runner.invoke(args=["migrate"]).exit_code == 0
+    check_c = sqlite3.connect(legacy_db)
+    case_cols = {r[1] for r in check_c.execute("PRAGMA table_info(missing_person_case)").fetchall()}
+    check_c.close()
+    for col in ("latitude", "longitude", "location_precision", "geocoded"):
+        assert col in case_cols
+
+    # 2) /map redirects when logged out
+    assert client.get("/map").status_code == 302
+
+    monkeypatch.setattr(face, "analyze", lambda p: (None, []))
+    register_and_login(client, email="mapuser@x.com", name="Map User")
+
+    # 3) case_new saves valid approx coordinates and ignores invalid ones without 500
+    r_approx = client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={
+            "name": "Approx Person",
+            "age": "28",
+            "gender": "Female",
+            "last_known_location": "Charminar, Hyderabad",
+            "latitude": "17.361564",
+            "longitude": "78.474665",
+            "approximate": "1",
+            "reporter_phone": "9990001112",
+            "photo": (io.BytesIO(PNG), "a.png"),
+        },
+    )
+    assert r_approx.status_code == 302
+
+    # Resolved case with exact coordinates -> should NOT appear on /map
+    r_resolved = client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={
+            "name": "Resolved Map Person",
+            "last_known_location": "Marine Drive, Mumbai",
+            "latitude": "18.943210",
+            "longitude": "72.823450",
+            "photo": (io.BytesIO(PNG), "b.png"),
+        },
+    )
+    assert r_resolved.status_code == 302
+    client.post("/cases/2/resolve")
+
+    # Invalid coordinates (lat=999 and missing lng) save case WITHOUT coords + flash warning
+    for bad in (
+        {"latitude": "999", "longitude": "78.5"},
+        {"latitude": "17.4", "longitude": ""},
+    ):
+        res_bad = client.post(
+            "/cases/new",
+            content_type="multipart/form-data",
+            data={
+                "name": "No Pin Person",
+                "last_known_location": "Secunderabad Station",
+                "photo": (io.BytesIO(PNG), "c.png"),
+                **bad,
+            },
+            follow_redirects=True,
+        )
+        assert res_bad.status_code == 200
+        assert "Location was invalid and was not saved." in res_bad.get_data(as_text=True)
+
+    # Case with text location and no coords (to test geocode-cases CLI)
+    with app.app_context():
+        rows = get_db().execute("SELECT case_id, latitude, longitude, location_precision FROM missing_person_case ORDER BY case_id").fetchall()
+        assert rows[0]["latitude"] == 17.361564 and rows[0]["location_precision"] == "approx"
+        assert rows[2]["latitude"] is None and rows[3]["latitude"] is None
+
+    # 4) case_detail shows "View on map" when case has coordinates, and does NOT print exact coordinates
+    detail_1 = client.get("/cases/1").get_data(as_text=True)
+    assert "View on map" in detail_1
+    assert "/map?case=1" in detail_1
+    assert "17.361564" not in detail_1
+
+    # 5) /map returns 200, excludes resolved case, shifts approx coordinates, and leaks no phone/sightings
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "case_id": "1",
+            "location": "Secret Sighting Spot",
+            "sighting_date": "2026-12-26",
+            "sighting_time": "10:00",
+            "contact_phone": "8887776665",
+            "media": (io.BytesIO(PNG), "s.png"),
+        },
+    )
+
+    map_res = client.get("/map")
+    assert map_res.status_code == 200
+    map_html = map_res.get_data(as_text=True)
+    assert "Approx Person" in map_html
+    assert "Resolved Map Person" not in map_html
+    assert "18.94321" not in map_html
+    assert "17.361564" not in map_html
+    assert "78.474665" not in map_html
+    assert "9990001112" not in map_html
+    assert "8887776665" not in map_html
+    assert "Secret Sighting Spot" not in map_html
+    assert "have no map location" in map_html
+
+    m = re.search(r"var CASES = (\[.*?\]);", map_html)
+    assert m is not None
+    map_data = json.loads(m.group(1))
+    assert len(map_data) == 1
+    assert abs(map_data[0]["lat"] - 17.361564) < 0.01
+    assert abs(map_data[0]["lng"] - 78.474665) < 0.01
+    assert (map_data[0]["lat"], map_data[0]["lng"]) != (17.361564, 78.474665)
+
+    # 6) geocode-cases CLI with monkeypatched HTTP + sleep geocodes only unresolved cases without coords
+    calls = []
+    sleeps = []
+
+    def fake_search(query, countrycodes=None):
+        calls.append((query, countrycodes))
+        return (17.4399, 78.4983)
+
+    monkeypatch.setattr(db_mod, "nominatim_search", fake_search)
+    monkeypatch.setattr(db_mod.time, "sleep", lambda s: sleeps.append(s))
+
+    geo_res = app.test_cli_runner().invoke(args=["geocode-cases"])
+    assert geo_res.exit_code == 0
+    assert "2 found, 0 not found, 0 errors" in geo_res.output
+    assert len(calls) == 2  # skipped case 1 (has coords) and case 2 (resolved)
+    assert sleeps == [1.0]
+
+    with app.app_context():
+        c3 = get_db().execute(
+            "SELECT latitude, longitude, geocoded, location_precision FROM missing_person_case WHERE case_id=3"
+        ).fetchone()
+        assert c3["latitude"] == 17.4399 and c3["longitude"] == 78.4983
+        assert c3["geocoded"] == 1 and c3["location_precision"] == "approx"
+
+
+def test_background_jobs_dedup_cached_sighting_faces_and_migrate(app, client, monkeypatch, tmp_path):
+    import sqlite3
+    from app import cases, matching, sightings
+    from app.db import get_db
+
+    # 1) Legacy DB with duplicate (case_id, sighting_id) alerts -> migrate deduplicates keeping confirmed/highest
+    legacy_db = tmp_path / "legacy_dup.db"
+    c = sqlite3.connect(legacy_db)
+    c.executescript(
+        """
+        CREATE TABLE users (user_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, phone TEXT, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'public');
+        CREATE TABLE missing_person_case (case_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, photo TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'approved', reported_by INTEGER NOT NULL);
+        CREATE TABLE sighting (sighting_id INTEGER PRIMARY KEY AUTOINCREMENT, media TEXT, media_type TEXT, location TEXT, date_time TEXT, submitted_by INTEGER NOT NULL, case_id INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE match_alert (match_id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL, sighting_id INTEGER NOT NULL, similarity_score REAL NOT NULL, verification_status TEXT NOT NULL DEFAULT 'pending');
+        INSERT INTO users (user_id, name, email, password_hash) VALUES (1, 'U', 'u@x.com', 'h');
+        INSERT INTO missing_person_case (case_id, name, photo, reported_by) VALUES (1, 'C1', 'p.png', 1);
+        INSERT INTO sighting (sighting_id, media, media_type, submitted_by) VALUES (1, 's.png', 'image', 1);
+        INSERT INTO sighting (sighting_id, media, media_type, submitted_by) VALUES (2, 's2.png', 'image', 1);
+        -- Pair (1, 1): pending 0.90 vs confirmed 0.70 -> keep confirmed (match_id=2)
+        INSERT INTO match_alert (match_id, case_id, sighting_id, similarity_score, verification_status) VALUES (1, 1, 1, 0.90, 'pending');
+        INSERT INTO match_alert (match_id, case_id, sighting_id, similarity_score, verification_status) VALUES (2, 1, 1, 0.70, 'confirmed');
+        -- Pair (1, 2): pending 0.50 vs pending 0.85 -> keep highest score (match_id=4)
+        INSERT INTO match_alert (match_id, case_id, sighting_id, similarity_score, verification_status) VALUES (3, 1, 2, 0.50, 'pending');
+        INSERT INTO match_alert (match_id, case_id, sighting_id, similarity_score, verification_status) VALUES (4, 1, 2, 0.85, 'pending');
+        """
+    )
+    c.close()
+    legacy_app = create_app({"TESTING": True, "DATABASE": str(legacy_db), "UPLOAD_DIR": str(tmp_path / "up_dup")})
+    runner = legacy_app.test_cli_runner()
+    m1 = runner.invoke(args=["migrate"])
+    m2 = runner.invoke(args=["migrate"])
+    assert m1.exit_code == 0
+    assert m2.exit_code == 0
+
+    chk = sqlite3.connect(legacy_db)
+    kept = chk.execute("SELECT match_id, verification_status, similarity_score FROM match_alert ORDER BY match_id").fetchall()
+    idx = chk.execute("SELECT name FROM sqlite_master WHERE type='index' AND name='ux_match_case_sighting'").fetchone()
+    sf_tbl = chk.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sighting_face'").fetchone()
+    chk.close()
+    assert [(r[0], r[1], r[2]) for r in kept] == [(2, "confirmed", 0.70), (4, "pending", 0.85)]
+    assert idx is not None and sf_tbl is not None
+
+    # 2) Background job isolation: case_new returns immediately without calling heavy job
+    queued_cases = []
+    queued_videos = []
+    monkeypatch.setattr(cases, "start_case_indexing", lambda a, cid: queued_cases.append(cid))
+    monkeypatch.setattr(sightings, "start_video_matching", lambda a, sid: queued_videos.append(sid))
+
+    blank = np.zeros((120, 120, 3), dtype=np.uint8)
+    analyze_calls = []
+
+    def counting_analyze(path):
+        analyze_calls.append(path)
+        return blank.copy(), [((10, 10, 30, 30), np.array([1, 0, 0], dtype=np.float32))]
+
+    monkeypatch.setattr(face, "analyze", counting_analyze)
+    monkeypatch.setattr(face, "read_image", lambda p: blank.copy())
+
+    # User submits an image sighting and a video sighting BEFORE any case exists
+    register_and_login(client, email="bg@x.com", name="BG User")
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Spot Img",
+            "sighting_date": "2026-12-26",
+            "sighting_time": "10:00",
+            "media": (io.BytesIO(PNG), "img1.png"),
+        },
+    )
+    r_vid = client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Spot Vid",
+            "sighting_date": "2026-12-26",
+            "sighting_time": "10:05",
+            "media": (io.BytesIO(b"\x00" * 64), "vid1.mp4"),
+        },
+    )
+    assert r_vid.status_code == 302
+    assert queued_videos == [2]  # video queued in background, not run synchronously
+    assert len(analyze_calls) == 1  # only the image sighting was analyzed and cached in sighting_face
+
+    with app.app_context():
+        assert len(get_db().execute("SELECT * FROM sighting_face WHERE sighting_id=1").fetchall()) == 1
+
+    # Now user publishes Case 1: returns immediately with flash & index_status='queued'
+    r_case = client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={"name": "Async Case", "photo": (io.BytesIO(PNG), "c1.png")},
+        follow_redirects=True,
+    )
+    assert r_case.status_code == 200
+    assert "Case published. Face matching is running in the background." in r_case.get_data(as_text=True)
+    assert queued_cases == [1]
+    assert "Indexing faces..." in client.get("/cases/1").get_data(as_text=True)
+
+    with app.app_context():
+        assert get_db().execute("SELECT COUNT(*) FROM match_alert").fetchone()[0] == 0
+
+    # Run background job directly: analyzes ONLY Case 1 photo (NOT sighting 1 again, and skips video sighting 2!)
+    analyze_calls.clear()
+    matching.run_case_indexing(app, 1)
+    assert len(analyze_calls) == 1  # ONLY c1.png was analyzed; sighting 1 used cached sighting_face!
+    assert "Ready for matching" in client.get("/cases/1").get_data(as_text=True)
+
+    with app.app_context():
+        db = get_db()
+        alerts = db.execute("SELECT case_id, sighting_id, from_recheck FROM match_alert").fetchall()
+        assert len(alerts) == 1
+        assert alerts[0]["case_id"] == 1 and alerts[0]["sighting_id"] == 1 and alerts[0]["from_recheck"] == 1
+
+        # Duplicate insert / re-run does NOT create a second alert and does NOT double count
+        assert matching.match_image_sighting(db, 1, only_case_id=1, from_recheck=1) == 0
+        assert db.execute("SELECT COUNT(*) FROM match_alert").fetchone()[0] == 1
+
+
+def test_edit_case_once_photos_permissions_and_idempotent_migrate(app, client, monkeypatch):
+    import os
+    from app import cases
+    from app.db import get_db, migrate_db
+
+    blank = np.zeros((120, 120, 3), dtype=np.uint8)
+    monkeypatch.setattr(face, "analyze", lambda p: (blank.copy(), [((10, 10, 30, 30), np.array([1, 0, 0], dtype=np.float32))]))
+    monkeypatch.setattr(face, "embed_best", lambda p: np.array([1, 0, 0], dtype=np.float32))
+
+    # 1) Legacy DB migration adds edit_count & edited_at and running twice is safe
+    legacy_db_path = os.path.join(app.config["UPLOAD_DIR"], "legacy_edit_mig.db")
+    import sqlite3
+    lconn = sqlite3.connect(legacy_db_path)
+    lconn.row_factory = sqlite3.Row
+    lconn.executescript(
+        """
+        CREATE TABLE missing_person_case (
+            case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            photo TEXT NOT NULL,
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE sighting (
+            sighting_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media TEXT NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'image',
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE match_alert (
+            match_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL,
+            sighting_id INTEGER NOT NULL,
+            similarity_score REAL NOT NULL,
+            verification_status TEXT NOT NULL DEFAULT 'pending'
+        );
+        """
+    )
+    assert migrate_db(lconn)
+    migrate_db(lconn)
+    cols = {r[1] for r in lconn.execute("PRAGMA table_info(missing_person_case)").fetchall()}
+    lconn.close()
+    assert "edit_count" in cols and "edited_at" in cols
+
+    # Track calls to start_case_indexing after initial publish
+    index_calls = []
+    orig_start = cases.start_case_indexing
+
+    def tracked_start(app_obj, cid):
+        index_calls.append(cid)
+        return orig_start(app_obj, cid)
+
+    monkeypatch.setattr(cases, "start_case_indexing", tracked_start)
+
+    # 2) Owner creates Case 1 with 2 photos
+    register_and_login(client, email="editowner@x.com", name="Edit Owner")
+    r_too_many = client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={
+            "name": "Too Many Photos",
+            "photo": [(io.BytesIO(PNG), f"p{i}.png") for i in range(7)],
+        },
+    )
+    assert "at most 6 photos" in r_too_many.get_data(as_text=True)
+
+    client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={
+            "name": "Before Edit",
+            "age": "21",
+            "last_known_location": "Old Plaza",
+            "top_color": "Blue",
+            "photo": [(io.BytesIO(PNG), "a.png"), (io.BytesIO(PNG), "b.png")],
+        },
+    )
+    assert index_calls == [1]
+    index_calls.clear()
+
+    # Logged-out user redirects to login on GET & POST
+    client.get("/logout")
+    assert client.get("/cases/1/edit").status_code == 302
+    assert "/login" in client.get("/cases/1/edit").location
+    assert "/login" in client.post("/cases/1/edit", data={"name": "Hack"}).location
+
+    # Another logged-in user gets 403 on GET & POST
+    register_and_login(client, email="other@x.com", name="Other User")
+    assert client.get("/cases/1/edit").status_code == 403
+    assert client.post("/cases/1/edit", data={"name": "Hijack"}).status_code == 403
+
+    # Log back in as owner
+    client.post("/login", data={"email": "editowner@x.com", "password": "secret1"})
+
+    # Case 2: text-only edit does NOT re-index
+    client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={"name": "Text Case", "last_known_location": "Station A", "photo": (io.BytesIO(PNG), "t.png")},
+    )
+    assert index_calls == [2]
+    index_calls.clear()
+
+    g_edit2 = client.get("/cases/2/edit")
+    assert g_edit2.status_code == 200
+    assert "You can edit this case only once." in g_edit2.get_data(as_text=True)
+    assert "Station A" in g_edit2.get_data(as_text=True)
+
+    p_edit2 = client.post(
+        "/cases/2/edit",
+        content_type="multipart/form-data",
+        data={"name": "Text Case Updated", "last_known_location": "Station B"},
+        follow_redirects=True,
+    )
+    assert p_edit2.status_code == 200
+    body2 = p_edit2.get_data(as_text=True)
+    assert "Case updated." in body2
+    assert "Text Case Updated" in body2
+    assert "Station B" in body2
+    assert "Edit used" in body2
+    assert "Last edited" in body2
+    assert index_calls == []  # text-only edit must not re-index faces
+
+    with app.app_context():
+        row2 = get_db().execute("SELECT edit_count, edited_at FROM missing_person_case WHERE case_id=2").fetchone()
+        assert row2["edit_count"] == 1
+        assert row2["edited_at"] is not None
+
+    # Second edit attempt on Case 2 is refused and data stays unchanged
+    p_second = client.post(
+        "/cases/2/edit",
+        content_type="multipart/form-data",
+        data={"name": "Should Not Change"},
+        follow_redirects=True,
+    )
+    second_html = p_second.get_data(as_text=True)
+    assert "You have already used your edit for this case." in second_html
+    assert "Text Case Updated" in second_html
+    assert "Should Not Change" not in second_html
+
+    # Case 1: photo validation (removing ALL photos is rejected and changes nothing)
+    with app.app_context():
+        photos1 = get_db().execute("SELECT photo_id, filename FROM case_photo WHERE case_id=1 ORDER BY photo_id").fetchall()
+        assert len(photos1) == 2
+        pid1, fn1 = photos1[0]["photo_id"], photos1[0]["filename"]
+        pid2, fn2 = photos1[1]["photo_id"], photos1[1]["filename"]
+
+    r_remove_all = client.post(
+        "/cases/1/edit",
+        content_type="multipart/form-data",
+        data={"name": "Still Before", "remove_photo": [str(pid1), str(pid2)]},
+    )
+    assert "At least one photograph is required." in r_remove_all.get_data(as_text=True)
+    with app.app_context():
+        assert get_db().execute("SELECT name, edit_count FROM missing_person_case WHERE case_id=1").fetchone()["name"] == "Before Edit"
+        assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], fn1))
+        assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], fn2))
+
+    # Case 1: remove 1 of 2 photos and add 1 new photo -> old file removed, new saved, start_case_indexing called once
+    r_photo_edit = client.post(
+        "/cases/1/edit",
+        content_type="multipart/form-data",
+        data={
+            "name": "After Photo Edit",
+            "remove_photo": [str(pid1)],
+            "photo": (io.BytesIO(PNG), "c.png"),
+        },
+        follow_redirects=True,
+    )
+    assert "Case updated." in r_photo_edit.get_data(as_text=True)
+    assert index_calls == [1]
+    with app.app_context():
+        db = get_db()
+        rem_photos = db.execute("SELECT photo_id, filename FROM case_photo WHERE case_id=1 ORDER BY photo_id").fetchall()
+        assert len(rem_photos) == 2
+        assert all(r["photo_id"] != pid1 for r in rem_photos)
+        assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], fn1))
+        assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], fn2))
+
+    # Resolved case cannot be edited
+    client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={"name": "Resolved Case", "photo": (io.BytesIO(PNG), "res.png")},
+    )
+    client.post("/cases/3/resolve")
+    assert "Resolved cases cannot be edited." in client.get("/cases/3/edit", follow_redirects=True).get_data(as_text=True)
+    assert "Resolved cases cannot be edited." in client.post(
+        "/cases/3/edit", data={"name": "X"}, follow_redirects=True
+    ).get_data(as_text=True)
+

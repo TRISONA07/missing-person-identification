@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
@@ -129,6 +132,33 @@
           placeholder="What happened around the time they were last seen?">{{ form.get('circumstances', '') }}</textarea>
       </div>
     </div>
+
+    <div id="case-map-picker" style="margin-top:1.15rem; padding-top:1rem; border-top:1px solid var(--color-border);">
+      <label style="display:block; margin-bottom:.45rem;">Pin the last seen location on the map</label>
+      <input type="hidden" name="latitude" id="case-lat" value="{{ form.get('latitude', '') }}">
+      <input type="hidden" name="longitude" id="case-lng" value="{{ form.get('longitude', '') }}">
+
+      <div class="map-toolbar">
+        <input type="text" id="case-map-search-input" placeholder="Search city, street, or landmark..."
+          style="flex:1 1 220px;" aria-label="Search map location">
+        <button type="button" id="case-map-search-btn" class="btn btn-secondary btn-sm">Search</button>
+        <button type="button" id="case-map-geolocate" class="btn btn-secondary btn-sm">Use my current location</button>
+        <button type="button" id="case-map-clear" class="btn btn-secondary btn-sm">Clear pin</button>
+      </div>
+
+      <ul id="case-map-results" class="search-results-list" style="display:none;"></ul>
+      <div id="case-map" class="map-box" aria-label="Map to pin last seen location"></div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:.65rem; margin-top:.6rem;">
+        <label style="display:inline-flex; align-items:center; gap:.45rem; font-weight:500; cursor:pointer;">
+          <input type="checkbox" name="approximate" value="1" style="width:auto;"
+            {{ 'checked' if form.get('approximate') }}>
+          <span>Show only an approximate location on the public map</span>
+        </label>
+        <span id="case-map-coords" class="hint" style="margin:0;">No pin selected</span>
+      </div>
+      <div id="case-map-status" class="hint" style="margin-top:.3rem;">Click the map or search above to place a draggable pin.</div>
+    </div>
   </section>
 
   <section class="form-section">
@@ -180,14 +210,21 @@
     </div>
   </section>
 
-  <section class="form-section form-section-prominent">
+  <section class="form-section form-section-prominent" data-case-photo-manager data-max-photos="6">
     <div class="form-section-header">
       <h2 class="form-section-title"><span class="step-pill step-pill-teal">7</span> Photographs *</h2>
-      <span class="badge badge-pending">JPG / PNG · Multiple allowed</span>
+      <span class="badge badge-pending">JPG / PNG · Max 6 photos</span>
     </div>
-    <div class="upload-dropzone" data-upload-dropzone data-allow-video="false"
-      data-preview-target="case-photo-preview" data-error-target="case-photo-error">
-      <input type="file" name="photo" id="case-photo-input" accept="image/png,image/jpeg" multiple required>
+
+    <input type="file" name="photo" id="case-photo-input" accept="image/*" multiple class="sr-only" data-photo-real-input>
+    <input type="file" accept="image/*" multiple class="sr-only" data-photo-picker-input>
+
+    <div class="photo-manager-toolbar">
+      <button type="button" class="btn btn-secondary btn-sm" data-photo-add-btn>+ Add more photos</button>
+      <span class="hint" style="margin:0;" data-photo-count>0 photo(s) selected — please add at least one JPG/PNG photo.</span>
+    </div>
+
+    <div class="upload-dropzone" data-photo-dropzone>
       <div class="upload-dropzone-icon" aria-hidden="true">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
@@ -196,10 +233,11 @@
         </svg>
       </div>
       <div class="upload-dropzone-title">Drag and drop photographs here, or click to browse</div>
-      <div class="upload-dropzone-sub">Clear front-facing JPG/PNG photos (max 15 MB each). The first photo becomes the primary case photo.</div>
+      <div class="upload-dropzone-sub">Up to 6 JPG/PNG photos, each under 10 MB. The first photo is marked as Main photo.</div>
     </div>
-    <div id="case-photo-error" class="field-error"></div>
-    <div id="case-photo-preview" class="preview-grid"></div>
+
+    <div class="field-error" data-photo-error></div>
+    <div class="photo-thumb-grid" data-photo-new-grid></div>
   </section>
 
   <div style="display:flex; gap:.75rem; flex-wrap:wrap; align-items:center;">
@@ -207,4 +245,160 @@
     <a class="btn btn-secondary btn-lg" href="{{ url_for('cases.dashboard') }}">Cancel</a>
   </div>
 </form>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  (function () {
+    var pickerEl = document.getElementById('case-map-picker');
+    var mapEl = document.getElementById('case-map');
+    var statusEl = document.getElementById('case-map-status');
+    var coordsEl = document.getElementById('case-map-coords');
+    var latInput = document.getElementById('case-lat');
+    var lngInput = document.getElementById('case-lng');
+    var searchInput = document.getElementById('case-map-search-input');
+    var searchBtn = document.getElementById('case-map-search-btn');
+    var resultsEl = document.getElementById('case-map-results');
+    var geoBtn = document.getElementById('case-map-geolocate');
+    var clearBtn = document.getElementById('case-map-clear');
+
+    if (typeof L === 'undefined') {
+      if (pickerEl) pickerEl.style.display = 'none';
+      return;
+    }
+
+    var map = L.map(mapEl).setView([20.59, 78.96], 5);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    var marker = null;
+
+    function updateFields(lat, lng) {
+      var latFixed = Number(lat).toFixed(6);
+      var lngFixed = Number(lng).toFixed(6);
+      latInput.value = latFixed;
+      lngInput.value = lngFixed;
+      coordsEl.textContent = 'Pin: ' + latFixed + ', ' + lngFixed;
+    }
+
+    function setPin(lat, lng, zoom) {
+      updateFields(lat, lng);
+      if (marker) {
+        marker.setLatLng([lat, lng]);
+      } else {
+        marker = L.marker([lat, lng], { draggable: true }).addTo(map);
+        marker.on('dragend', function () {
+          var pos = marker.getLatLng();
+          updateFields(pos.lat, pos.lng);
+        });
+      }
+      if (typeof zoom === 'number') {
+        map.setView([lat, lng], zoom);
+      }
+    }
+
+    function clearPin() {
+      latInput.value = '';
+      lngInput.value = '';
+      coordsEl.textContent = 'No pin selected';
+      if (marker) {
+        map.removeLayer(marker);
+        marker = null;
+      }
+    }
+
+    if (latInput.value && lngInput.value) {
+      var initLat = parseFloat(latInput.value);
+      var initLng = parseFloat(lngInput.value);
+      if (!isNaN(initLat) && !isNaN(initLng)) {
+        setPin(initLat, initLng, 15);
+      }
+    }
+
+    map.on('click', function (e) {
+      setPin(e.latlng.lat, e.latlng.lng);
+      statusEl.textContent = 'Pin placed. Drag the marker or click elsewhere to adjust.';
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        clearPin();
+        statusEl.textContent = 'Pin cleared.';
+      });
+    }
+
+    if (geoBtn) {
+      geoBtn.addEventListener('click', function () {
+        if (!navigator.geolocation) {
+          statusEl.textContent = 'Geolocation is not supported by your browser.';
+          return;
+        }
+        statusEl.textContent = 'Detecting your current location...';
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {
+            setPin(pos.coords.latitude, pos.coords.longitude, 15);
+            statusEl.textContent = 'Pinned to your current location.';
+          },
+          function () {
+            statusEl.textContent = 'Could not access your location. Search or click the map instead.';
+          },
+          { enableHighAccuracy: true, timeout: 8000 }
+        );
+      });
+    }
+
+    function runSearch() {
+      var q = (searchInput.value || '').trim();
+      if (!q) return;
+      resultsEl.innerHTML = '';
+      resultsEl.style.display = 'none';
+      statusEl.textContent = 'Searching...';
+
+      fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q=' + encodeURIComponent(q))
+        .then(function (resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.json();
+        })
+        .then(function (items) {
+          if (!Array.isArray(items) || !items.length) {
+            statusEl.textContent = 'No places found. Try another search or click the map.';
+            return;
+          }
+          items.slice(0, 5).forEach(function (item) {
+            var li = document.createElement('li');
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = item.display_name || (item.lat + ', ' + item.lon);
+            btn.addEventListener('click', function () {
+              setPin(parseFloat(item.lat), parseFloat(item.lon), 15);
+              resultsEl.style.display = 'none';
+              statusEl.textContent = 'Pinned search result. Drag marker to fine-tune.';
+            });
+            li.appendChild(btn);
+            resultsEl.appendChild(li);
+          });
+          resultsEl.style.display = 'block';
+          statusEl.textContent = 'Select a search result below.';
+        })
+        .catch(function () {
+          statusEl.textContent = 'Search unavailable, click the map instead.';
+        });
+    }
+
+    if (searchBtn) {
+      searchBtn.addEventListener('click', runSearch);
+    }
+    if (searchInput) {
+      searchInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          runSearch();
+        }
+      });
+    }
+  })();
+</script>
 {% endblock %}

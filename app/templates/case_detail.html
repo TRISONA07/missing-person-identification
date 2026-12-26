@@ -18,14 +18,41 @@
       {% else %}
       <span class="badge badge-rejected">Rejected</span>
       {% endif %}
+      {% if is_owner %}
+        {% set idx_status = case.get('index_status', 'done') %}
+        {% if idx_status in ('queued', 'indexing') %}
+        <span class="badge badge-pending">Indexing faces...</span>
+        {% elif idx_status == 'done' %}
+        <span class="badge badge-approved">Ready for matching</span>
+        {% elif idx_status == 'no_face' %}
+        <span class="badge badge-pending">No face found in your photos, please upload a clearer front-facing photo</span>
+        {% elif idx_status == 'failed' %}
+        <span class="badge badge-rejected">Indexing failed</span>
+        {% endif %}
+      {% endif %}
     </div>
-    <p class="page-subtitle">Missing-person case profile and submitted evidence.</p>
+    <p class="page-subtitle">
+      Missing-person case profile and submitted evidence.
+      {% if case.get('edited_at') %}
+      <span style="margin-left:.5rem;">Last edited {{ case['edited_at'][:10] }}</span>
+      {% endif %}
+    </p>
   </div>
 
   <div class="page-actions">
     <a class="btn btn-secondary" href="{{ url_for('cases.dashboard') }}">Back to Dashboard</a>
+    {% if has_map_pin %}
+    <a class="btn btn-secondary" href="{{ url_for('cases.cases_map', case=case['case_id']) }}">View on map</a>
+    {% endif %}
     {% if case['status'] in ('approved', 'pending') %}
     <a class="btn btn-primary" href="{{ url_for('sightings.sighting_new', case_id=case['case_id']) }}">Report a sighting of this person</a>
+    {% endif %}
+    {% if is_owner and case['status'] != 'resolved' %}
+      {% if (case.get('edit_count') or 0) < max_case_edits %}
+      <a class="btn btn-secondary" href="{{ url_for('cases.case_edit', case_id=case['case_id']) }}">Edit case</a>
+      {% else %}
+      <button type="button" class="btn btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;" title="You have already used your one-time edit for this case">Edit used</button>
+      {% endif %}
     {% endif %}
     {% if can_resolve %}
     <form method="post" action="{{ url_for('cases.case_resolve', case_id=case['case_id']) }}" style="display:inline;"
