@@ -63,9 +63,19 @@
         {{ a['s_location'] or 'Location not specified' }}{% if a['when_display'] %} · {{ a['when_display'] }}{% endif %}
       </p>
 
+      {% if a['video_appearances_text'] %}
+      <p class="hint" style="margin:0 0 .25rem; font-weight:600; color:var(--color-navy);">{{ a['video_appearances_text'] }}</p>
+      {% endif %}
+      {% if a['video_support_text'] %}
+      <p class="hint" style="margin:0 0 .25rem;">{{ a['video_support_text'] }}</p>
+      {% endif %}
       {% if a['frame_time_sec'] is not none %}
       {% set tsec = a['frame_time_sec']|int %}
       <p class="hint" style="margin:0 0 .25rem;">at {{ tsec // 60 }}m {{ "%02d"|format(tsec % 60) }}s into the video</p>
+      {% endif %}
+      {% if a['s_type'] == 'video' and a['s_media'] %}
+      <video controls preload="metadata" style="width:100%; max-height:140px; margin:.35rem 0; border-radius:6px;"
+        src="{{ url_for('sightings.media', filename=a['s_media']) }}{% if a['frame_time_sec'] is not none %}#t={{ a['frame_time_sec']|int }}{% endif %}"></video>
       {% endif %}
 
       {% if a['from_recheck'] %}

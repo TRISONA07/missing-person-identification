@@ -1,14 +1,26 @@
 """Registration, login, logout and the access-control decorators."""
 import sqlite3
+import time
 from functools import wraps
 
 from flask import (Blueprint, abort, flash, g, redirect, render_template,
                    request, session, url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from . import notify
 from .db import get_db
 
 bp = Blueprint("auth", __name__)
+
+DOMAIN_TYPOS = {
+    "gamil.com": "gmail.com",
+    "gmial.com": "gmail.com",
+    "gmail.co": "gmail.com",
+    "gnail.com": "gmail.com",
+    "yahho.com": "yahoo.com",
+    "hotmial.com": "hotmail.com",
+    "outlok.com": "outlook.com",
+}
 
 
 @bp.before_app_request
@@ -61,6 +73,10 @@ def register():
                     (name, email, request.form.get("phone", ""), generate_password_hash(password)),
                 )
                 db.commit()
+                if "@" in email:
+                    local, domain = email.split("@", 1)
+                    if domain in DOMAIN_TYPOS:
+                        flash(f"Did you mean {local}@{DOMAIN_TYPOS[domain]}?")
                 flash("Registered. Please log in.")
                 return redirect(url_for("auth.login"))
             except sqlite3.IntegrityError:
@@ -86,3 +102,41 @@ def login():
 def logout():
     session.clear()
     return redirect(url_for("auth.login"))
+
+
+@bp.route("/account", methods=["GET", "POST"])
+@login_required
+def account():
+    if request.method == "POST":
+        notify_email = 1 if request.form.get("notify_email") else 0
+        db = get_db()
+        db.execute(
+            "UPDATE users SET notify_email=? WHERE user_id=?",
+            (notify_email, g.user["user_id"]),
+        )
+        db.commit()
+        flash("Notification preferences saved.")
+        return redirect(url_for("auth.account"))
+    return render_template("account.html")
+
+
+@bp.route("/account/test-email", methods=["POST"])
+@login_required
+def account_test_email():
+    now = time.time()
+    last_ts = session.get("last_test_email_ts")
+    if last_ts is not None and (now - float(last_ts)) < 60:
+        flash("Please wait 60 seconds before sending another test email.")
+        return redirect(url_for("auth.account"))
+
+    session["last_test_email_ts"] = now
+    try:
+        msg = notify.build_test_email(g.user["email"])
+        status = notify.send_email(msg)
+        if status == "disabled":
+            flash("Email is not configured on this server (SMTP settings missing)")
+        else:
+            flash(f"Test email sent to {g.user['email']}")
+    except Exception as exc:
+        flash(f"Failed to send test email: {exc}")
+    return redirect(url_for("auth.account"))

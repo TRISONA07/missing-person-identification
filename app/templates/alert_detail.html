@@ -3,6 +3,24 @@
 {% if sighting.get('latitude') is not none and sighting.get('longitude') is not none %}
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 {% endif %}
+{% if alert['rematch_status'] == 'running' and alert['verification_status'] != 'confirmed' %}
+<script>
+  (function () {
+    var statusUrl = {{ url_for('alerts.alert_rematch_status', match_id=alert['match_id'])|tojson }};
+    var timer = setInterval(function () {
+      fetch(statusUrl, { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (data && data.status !== 'running') {
+            clearInterval(timer);
+            window.location.reload();
+          }
+        })
+        .catch(function () {});
+    }, 3000);
+  })();
+</script>
+{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -59,10 +77,14 @@
       {% elif sighting['media_type'] == 'image' and sighting['media'] %}
       <img src="{{ url_for('sightings.media', filename=sighting['media']) }}"
         alt="Sighting image" data-lightbox-img>
-      {% elif sighting['media'] %}
-      <video controls src="{{ url_for('sightings.media', filename=sighting['media']) }}{% if alert['frame_time_sec'] is not none %}#t={{ alert['frame_time_sec']|int }}{% endif %}"></video>
       {% endif %}
     </div>
+    {% if sighting['media_type'] == 'video' and sighting['media'] %}
+    <div style="margin-top:.75rem;">
+      <video id="alert-video-player" controls style="width:100%; max-height:300px; border-radius:8px;"
+        src="{{ url_for('sightings.media', filename=sighting['media']) }}{% if alert['frame_time_sec'] is not none %}#t={{ alert['frame_time_sec']|int }}{% endif %}"></video>
+    </div>
+    {% endif %}
     <p class="hint" style="margin-top:.6rem;">Green box = the face the system matched. Grey boxes = other faces with their scores.</p>
   </section>
 </div>
@@ -75,8 +97,101 @@
   <div class="sim-bar-track" aria-label="Similarity score {{ score_pct }} percent">
     <div class="sim-bar-fill" style="width: {{ score_pct }}%;"></div>
   </div>
-  <p class="hint" style="margin:0;">This is an AI similarity score, not a probability. Compare the faces yourself.</p>
+  <p class="hint" style="margin:0 0 .45rem;">This is an AI similarity score, not a probability. Compare the faces yourself.</p>
+  {% if (alert['rematch_count'] or 0) > 0 %}
+  <p class="hint" style="margin:0 0 .35rem;">
+    Re-run {{ alert['rematch_count'] }} time{{ '' if alert['rematch_count'] == 1 else 's' }}.{% if last_rematch_display %} Last: {{ last_rematch_display }}.{% endif %}
+    {% if alert['previous_score'] is not none %}
+    Previous score {{ "%.2f"|format(alert['previous_score']) }} &rarr; now {{ "%.2f"|format(alert['similarity_score']) }}.
+    {% endif %}
+  </p>
+  {% endif %}
+  {% if alert['verification_status'] != 'confirmed' %}
+  <p class="hint" style="margin:0;">Re-running is useful after you edit your case photos or the matching settings change. With the same photos and settings you will get the same result.</p>
+  {% endif %}
+  {% if is_below_threshold %}
+  <div class="alert alert-warning" style="margin-top:.75rem; margin-bottom:0;">
+    This match is now below the matching threshold. Please compare the photos carefully.
+  </div>
+  {% endif %}
+  {% if alert['rematch_status'] == 'failed' and alert['rematch_note'] %}
+  <div class="alert alert-danger" style="margin-top:.75rem; margin-bottom:0;">
+    Last re-run failed: {{ alert['rematch_note'] }}
+  </div>
+  {% endif %}
 </section>
+
+{% if is_video and all_segments %}
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Appearances in this video ({{ all_segments|length }})</h2>
+  </div>
+
+  <div class="timeline-bar" aria-label="Video appearance timeline">
+    {% for seg in all_segments %}
+    <button type="button"
+      class="timeline-block timeline-{{ seg['strength'] }}"
+      style="left:{{ seg['left_pct'] }}%; width:{{ seg['width_pct'] }}%;"
+      data-jump-sec="{{ seg['jump_sec'] }}"
+      title="{{ seg['range_text'] }} ({{ seg['strength'] }}, {{ '%.2f'|format(seg['best_score']) }})"></button>
+    {% endfor %}
+  </div>
+
+  <p class="hint" style="margin:.45rem 0 .85rem;">
+    The whole video was scanned.{% if processing_note %} {{ processing_note }}{% endif %}
+  </p>
+
+  {% if main_segments %}
+  <div class="segment-list">
+    {% for seg in main_segments %}
+    <div class="segment-row">
+      {% if seg['evidence_image'] %}
+      <img class="segment-thumb" src="{{ url_for('sightings.media', filename=seg['evidence_image']) }}"
+        alt="Appearance {{ seg['range_text'] }}" data-lightbox-img>
+      {% endif %}
+      <div class="segment-info">
+        <div style="display:flex; align-items:center; gap:.5rem; flex-wrap:wrap;">
+          <strong>{{ seg['range_text'] }}</strong>
+          <span class="badge {{ 'badge-approved' if seg['strength'] == 'strong' else 'badge-pending' }}">{{ seg['strength'] }}</span>
+        </div>
+        <div class="hint" style="margin:.2rem 0 0;">
+          {{ seg['frame_count'] }} frame{{ '' if seg['frame_count'] == 1 else 's' }} · Best score {{ "%.2f"|format(seg['best_score']) }}
+        </div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" data-jump-sec="{{ seg['jump_sec'] }}">Jump to {{ seg['best_sec_text'] }}</button>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if weak_segments %}
+  <details style="margin-top:.85rem;">
+    <summary style="cursor:pointer; font-weight:600; color:var(--color-navy);">Show {{ weak_segments|length }} weak possibilit{{ 'y' if weak_segments|length == 1 else 'ies' }}</summary>
+    <p class="hint" style="margin:.4rem 0 .6rem;">Single frames are often other people. Check carefully.</p>
+    <div class="segment-list">
+      {% for seg in weak_segments %}
+      <div class="segment-row">
+        {% if seg['evidence_image'] %}
+        <img class="segment-thumb" src="{{ url_for('sightings.media', filename=seg['evidence_image']) }}"
+          alt="Weak appearance {{ seg['range_text'] }}" data-lightbox-img>
+        {% endif %}
+        <div class="segment-info">
+          <div style="display:flex; align-items:center; gap:.5rem; flex-wrap:wrap;">
+            <strong>{{ seg['range_text'] }}</strong>
+            <span class="badge badge-resolved">weak</span>
+          </div>
+          <div class="hint" style="margin:.2rem 0 0;">
+            {{ seg['frame_count'] }} frame{{ '' if seg['frame_count'] == 1 else 's' }} · Best score {{ "%.2f"|format(seg['best_score']) }}
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-jump-sec="{{ seg['jump_sec'] }}">Jump to {{ seg['best_sec_text'] }}</button>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+</section>
+{% endif %}
 
 <div class="detail-sections-grid">
   <section class="card" style="margin-bottom:0;">
@@ -89,6 +204,7 @@
       {% if sighting.get('direction') %}<dt>Heading towards</dt><dd>{{ sighting['direction'] }}</dd>{% endif %}
       {% if sighting.get('condition_notes') %}<dt>Condition notes</dt><dd>{{ sighting['condition_notes'] }}</dd>{% endif %}
       {% if video_pos %}<dt>Video position</dt><dd>{{ video_pos }}</dd>{% endif %}
+      {% if video_support_text %}<dt>Video support</dt><dd>{{ video_support_text }}</dd>{% endif %}
       <dt>Uploaded</dt><dd>{{ uploaded_display or '-' }}</dd>
     </dl>
 
@@ -175,12 +291,21 @@
     <form method="post" action="{{ url_for('alerts.alert_decide', match_id=alert['match_id'], action='confirm') }}"
       onsubmit="return confirm('Confirm that this sighting shows the same person?');">
       {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
-      <button type="submit" class="btn btn-primary">Yes, same person</button>
+      <button type="submit" class="btn btn-success">Yes, same person</button>
     </form>
     <form method="post" action="{{ url_for('alerts.alert_decide', match_id=alert['match_id'], action='reject') }}">
       {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
-      <button type="submit" class="btn btn-outline-danger">Not the same person</button>
+      <button type="submit" class="btn btn-secondary">Not the same person</button>
     </form>
+    {% if alert['rematch_status'] == 'running' %}
+    <span class="badge badge-pending" id="rematch-running-indicator">Running...</span>
+    {% elif (alert['rematch_count'] or 0) < rematch_max %}
+    <form method="post" action="{{ url_for('alerts.alert_rematch', match_id=alert['match_id']) }}"
+      onsubmit="return confirm('Re-check this sighting against your case now?');">
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <button type="submit" class="btn btn-secondary">Run matching again</button>
+    </form>
+    {% endif %}
   </div>
 </div>
 {% elif alert['verification_status'] == 'confirmed' %}
@@ -200,10 +325,21 @@
 {% else %}
 <div class="action-bar">
   <span>Marked as not the same person</span>
-  <form method="post" action="{{ url_for('alerts.alert_reopen', match_id=alert['match_id']) }}">
-    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
-    <button type="submit" class="btn btn-secondary btn-sm">Undo</button>
-  </form>
+  <div style="display:flex; gap:.65rem; flex-wrap:wrap; align-items:center;">
+    <form method="post" action="{{ url_for('alerts.alert_reopen', match_id=alert['match_id']) }}">
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <button type="submit" class="btn btn-secondary btn-sm">Undo</button>
+    </form>
+    {% if alert['rematch_status'] == 'running' %}
+    <span class="badge badge-pending" id="rematch-running-indicator">Running...</span>
+    {% elif (alert['rematch_count'] or 0) < rematch_max %}
+    <form method="post" action="{{ url_for('alerts.alert_rematch', match_id=alert['match_id']) }}"
+      onsubmit="return confirm('Re-check this sighting against your case now?');">
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <button type="submit" class="btn btn-secondary btn-sm">Run matching again</button>
+    </form>
+    {% endif %}
+  </div>
 </div>
 {% endif %}
 
@@ -226,6 +362,24 @@
   <button type="button" id="match-lightbox-close" class="lightbox-close">Close</button>
   <img id="match-lightbox-img" src="" alt="Full-size preview">
 </div>
+{% if alert['rematch_status'] == 'running' and alert['verification_status'] != 'confirmed' %}
+<script>
+  (function () {
+    var statusUrl = {{ url_for('alerts.alert_rematch_status', match_id=alert['match_id'])|tojson }};
+    var timer = setInterval(function () {
+      fetch(statusUrl, { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (data && data.status !== 'running') {
+            clearInterval(timer);
+            window.location.reload();
+          }
+        })
+        .catch(function () {});
+    }, 3000);
+  })();
+</script>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -252,6 +406,21 @@
         if (e.key === 'Escape' && box.classList.contains('is-open')) closeLightbox();
       });
     }
+    var videoEl = document.getElementById('alert-video-player');
+    if (videoEl) {
+      document.querySelectorAll('[data-jump-sec]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var targetSec = parseFloat(btn.getAttribute('data-jump-sec') || '0');
+          if (!isNaN(targetSec)) {
+            videoEl.currentTime = Math.max(0, targetSec);
+            if (typeof videoEl.play === 'function') {
+              var p = videoEl.play();
+              if (p && typeof p.catch === 'function') p.catch(function () {});
+            }
+          }
+        });
+      });
+    }
   })();
 </script>
 {% if sighting.get('latitude') is not none and sighting.get('longitude') is not none %}
@@ -270,6 +439,24 @@
       attribution: '&copy; OpenStreetMap contributors'
     }).addTo(map);
     L.marker(point).addTo(map);
+  })();
+</script>
+{% endif %}
+{% if alert['rematch_status'] == 'running' and alert['verification_status'] != 'confirmed' %}
+<script>
+  (function () {
+    var statusUrl = {{ url_for('alerts.alert_rematch_status', match_id=alert['match_id'])|tojson }};
+    var timer = setInterval(function () {
+      fetch(statusUrl, { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (data && data.status !== 'running') {
+            clearInterval(timer);
+            window.location.reload();
+          }
+        })
+        .catch(function () {});
+    }, 3000);
   })();
 </script>
 {% endif %}

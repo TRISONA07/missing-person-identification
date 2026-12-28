@@ -333,6 +333,41 @@ def case_resolve(case_id):
     return redirect(url_for("cases.case_detail", case_id=case_id))
 
 
+@bp.route("/cases/<int:case_id>/recheck", methods=["POST"])
+@login_required
+def case_recheck(case_id):
+    db = get_db()
+    case = db.execute(
+        "SELECT case_id, status, reported_by, last_recheck_at FROM missing_person_case WHERE case_id=?",
+        (case_id,),
+    ).fetchone()
+    if case is None:
+        abort(404)
+    if case["reported_by"] != g.user["user_id"]:
+        abort(403)
+    if case["status"] == "resolved":
+        flash("Resolved cases cannot be re-checked.")
+        return redirect(url_for("cases.case_detail", case_id=case_id))
+
+    if case["last_recheck_at"]:
+        recent = db.execute(
+            "SELECT 1 FROM missing_person_case WHERE case_id=? AND last_recheck_at > datetime('now', '-5 minutes')",
+            (case_id,),
+        ).fetchone()
+        if recent is not None:
+            flash("Please wait 5 minutes before re-checking recent sightings again.")
+            return redirect(url_for("cases.case_detail", case_id=case_id))
+
+    db.execute(
+        "UPDATE missing_person_case SET last_recheck_at=datetime('now') WHERE case_id=?",
+        (case_id,),
+    )
+    db.commit()
+    created = matching.recheck_sightings(db, case_id)
+    flash(f"Re-check complete. {created} new potential match(es) found.")
+    return redirect(url_for("cases.case_detail", case_id=case_id))
+
+
 @bp.route("/cases/<int:case_id>/delete", methods=["POST"])
 @login_required
 def case_delete(case_id):
@@ -353,6 +388,15 @@ def case_delete(case_id):
     ).fetchall()
     files_to_remove.extend(r["frame_path"] for r in alert_rows if r["frame_path"])
 
+    seg_rows = db.execute(
+        """SELECT s.evidence_image
+           FROM match_segment s
+           JOIN match_alert a ON a.match_id = s.match_id
+           WHERE a.case_id=? AND s.evidence_image IS NOT NULL""",
+        (case_id,),
+    ).fetchall()
+    files_to_remove.extend(r["evidence_image"] for r in seg_rows if r["evidence_image"])
+
     photo_rows = db.execute(
         "SELECT filename FROM case_photo WHERE case_id=? AND filename IS NOT NULL",
         (case_id,),
@@ -361,6 +405,10 @@ def case_delete(case_id):
     if case["photo"]:
         files_to_remove.append(case["photo"])
 
+    db.execute(
+        "DELETE FROM match_segment WHERE match_id IN (SELECT match_id FROM match_alert WHERE case_id=?)",
+        (case_id,),
+    )
     db.execute("DELETE FROM match_alert WHERE case_id=?", (case_id,))
     db.execute("DELETE FROM case_face WHERE case_id=?", (case_id,))
     db.execute("DELETE FROM face_data WHERE case_id=?", (case_id,))

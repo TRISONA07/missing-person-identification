@@ -76,8 +76,8 @@
           <span>Submit sighting</span>
         </a>
 
-        <a class="nav-link {{ 'is-active' if request.endpoint == 'alerts.alert_list' else '' }}"
-          href="{{ url_for('alerts.alert_list') }}">
+        <a class="nav-link {{ 'is-active' if request.endpoint in ('alerts.alert_list', 'alerts.alert_detail') else '' }}
+          href=" {{ url_for('alerts.alert_list') }}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
             stroke-linejoin="round" aria-hidden="true">
             <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
@@ -85,6 +85,15 @@
           </svg>
           <span>Matches</span>
           {% if pending_matches > 0 %}<span class="badge">{{ pending_matches }}</span>{% endif %}
+        </a>
+        <a class="nav-link {{ 'is-active' if request.endpoint in ('auth.account', 'auth.account_test_email') else '' }}"
+          href="{{ url_for('auth.account') }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+            <circle cx="12" cy="7" r="4" />
+          </svg>
+          <span>Account</span>
         </a>
 
         {% if g.user['role'] == 'admin' %}

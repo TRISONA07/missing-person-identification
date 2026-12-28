@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Account</h1>
+    <p class="page-subtitle">Manage your email notification preferences.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('cases.dashboard') }}">Back to Dashboard</a>
+  </div>
+</div>
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Email notifications</h2>
+  </div>
+  <form method="post" action="{{ url_for('auth.account') }}" class="form-stack">
+    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+    <div class="form-field">
+      <label for="acc-email">Email address</label>
+      <input id="acc-email" type="email" value="{{ g.user['email'] }}" readonly disabled>
+    </div>
+
+    <div class="form-field">
+      <label style="display:inline-flex; align-items:center; gap:.55rem; font-weight:500; cursor:pointer;">
+        <input type="checkbox" name="notify_email" value="1" style="width:auto;"
+          {{ 'checked' if g.user['notify_email'] }}>
+        <span>Email me when a new possible match is found for my cases</span>
+      </label>
+      <p class="hint" style="margin:.35rem 0 0;">For privacy, notification emails never include photos, locations, uploader details, or similarity scores.</p>
+    </div>
+
+    <div>
+      <button type="submit" class="btn btn-primary">Save preferences</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Test email delivery</h2>
+  </div>
+  <p class="hint" style="margin:0 0 .85rem;">Send a short test email to <strong>{{ g.user['email'] }}</strong> to verify SMTP configuration (limited to once per 60 seconds).</p>
+  <form method="post" action="{{ url_for('auth.account_test_email') }}">
+    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+    <button type="submit" class="btn btn-secondary">Send me a test email</button>
+  </form>
+</section>
+{% endblock %}

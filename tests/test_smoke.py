@@ -594,6 +594,9 @@ def test_sighting_image_and_video_single_pipeline_no_decode_error(app, client, m
     assert "Video matching is running in the background." in client.get(r_bad_vid.location).get_data(as_text=True)
 
     # Video matching picks best frame and records frame_time_sec (displayed as 0m 12s)
+    sharp_frame = np.zeros((120, 120, 3), dtype=np.uint8)
+    sharp_frame[::2, ::2] = 255
+
     class FakeCap:
         def __init__(self, _path):
             self.idx = 0
@@ -608,7 +611,7 @@ def test_sighting_image_and_video_single_pipeline_no_decode_error(app, client, m
             if self.idx >= 15:
                 return False, None
             self.idx += 1
-            return True, blank.copy()
+            return True, sharp_frame.copy()
 
         def release(self):
             pass
@@ -620,7 +623,7 @@ def test_sighting_image_and_video_single_pipeline_no_decode_error(app, client, m
         frame_counter["n"] += 1
         # Frame at 12s has highest score
         vec = np.array([0.99, 0.05, 0], dtype=np.float32) if n == 12 else np.array([0.4, 0.9, 0], dtype=np.float32)
-        return img, [((10, 10, 30, 30), vec)]
+        return img, [((10, 10, 70, 70), vec)]
 
     monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
     monkeypatch.setattr(face, "analyze_array", fake_analyze_array)
@@ -638,7 +641,7 @@ def test_sighting_image_and_video_single_pipeline_no_decode_error(app, client, m
     assert r_vid.status_code == 302
     alerts_html = client.get("/alerts").get_data(as_text=True)
     assert "at 0m 12s into the video" in alerts_html
-    assert "match_2.jpg" in alerts_html
+    assert "match_2_s1.jpg" in alerts_html
 
     # reindex-faces CLI command succeeds cleanly
     cli_res = app.test_cli_runner().invoke(args=["reindex-faces"])
@@ -1556,4 +1559,854 @@ def test_edit_case_once_photos_permissions_and_idempotent_migrate(app, client, m
     assert "Resolved cases cannot be edited." in client.post(
         "/cases/3/edit", data={"name": "X"}, follow_redirects=True
     ).get_data(as_text=True)
+
+
+def test_video_full_scan_quality_gates_support_frames_and_migrate(app, client, monkeypatch):
+    import os
+    import sqlite3
+    import cv2
+    from app.db import get_db, migrate_db
+
+    sharp = np.zeros((160, 160, 3), dtype=np.uint8)
+    sharp[::2, ::2] = 255
+    blurry = np.zeros((160, 160, 3), dtype=np.uint8)
+
+    # 1) Migrate twice is safe and adds support_frames, first_seen_sec, last_seen_sec
+    legacy_db_path = os.path.join(app.config["UPLOAD_DIR"], "legacy_video_mig.db")
+    lconn = sqlite3.connect(legacy_db_path)
+    lconn.row_factory = sqlite3.Row
+    lconn.executescript(
+        """
+        CREATE TABLE missing_person_case (
+            case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            photo TEXT NOT NULL,
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE sighting (
+            sighting_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media TEXT NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'image',
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE match_alert (
+            match_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL,
+            sighting_id INTEGER NOT NULL,
+            similarity_score REAL NOT NULL,
+            verification_status TEXT NOT NULL DEFAULT 'pending'
+        );
+        """
+    )
+    assert migrate_db(lconn)
+    migrate_db(lconn)
+    ma_cols = {r[1] for r in lconn.execute("PRAGMA table_info(match_alert)").fetchall()}
+    lconn.close()
+    assert {"support_frames", "first_seen_sec", "last_seen_sec"}.issubset(ma_cols)
+
+    # Setup: Case 1 has embedding [1, 0]
+    monkeypatch.setattr(
+        face,
+        "analyze",
+        lambda p: (sharp.copy(), [((10, 10, 80, 80), np.array([1.0, 0.0], dtype=np.float32))]),
+    )
+    register_and_login(client, email="vidowner@x.com", name="Vid Owner")
+    client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={"name": "Video Target", "photo": (io.BytesIO(PNG), "target.png")},
+    )
+
+    def make_fake_cap(frames_list, fps=2.0):
+        class FakeCap:
+            def __init__(self, _path):
+                self.i = 0
+
+            def isOpened(self):
+                return True
+
+            def get(self, prop):
+                return fps if prop == cv2.CAP_PROP_FPS else 0.0
+
+            def read(self):
+                if self.i >= len(frames_list):
+                    return False, None
+                f = frames_list[self.i]
+                self.i += 1
+                return True, f.copy()
+
+            def release(self):
+                pass
+
+        return FakeCap
+
+    # Vectors with exact cosine similarity to [1, 0]:
+    # [0.50, sqrt(1-0.25)] -> cos = 0.50 (above 0.45, below 0.60 strong)
+    # [0.65, sqrt(1-0.4225)] -> cos = 0.65 (above 0.60 strong)
+    # [0.55, sqrt(1-0.3025)] -> cos = 0.55
+    v_050 = np.array([0.50, float(np.sqrt(1.0 - 0.50**2))], dtype=np.float32)
+    v_065 = np.array([0.65, float(np.sqrt(1.0 - 0.65**2))], dtype=np.float32)
+    v_055 = np.array([0.55, float(np.sqrt(1.0 - 0.55**2))], dtype=np.float32)
+    v_010 = np.array([0.10, float(np.sqrt(1.0 - 0.10**2))], dtype=np.float32)
+
+    # 2) Unopenable video returns 0 and sighting is still saved
+    r_unopen = client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Unopenable",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "10:00",
+            "media": (io.BytesIO(b"\x00" * 32), "bad.mp4"),
+        },
+    )
+    assert r_unopen.status_code == 302
+    with app.app_context():
+        assert get_db().execute("SELECT COUNT(*) FROM sighting").fetchone()[0] == 1
+        assert get_db().execute("SELECT COUNT(*) FROM match_alert").fetchone()[0] == 0
+
+    # 3) Stranger scoring 0.50 in ONE frame (below strong 0.60) + small & blurry faces -> NO alert, ignored counted
+    # fps=2.0, VIDEO_SAMPLE_FPS=2 -> step=1 (every frame sampled)
+    scenario1_frames = [
+        (sharp, [((10, 10, 80, 80), v_050)]),   # 1 frame at 0.50 (< 2 frames, < 0.60)
+        (sharp, [((10, 10, 30, 30), v_065)]),   # too narrow (30 < 60) -> ignored
+        (blurry, [((10, 10, 80, 80), v_065)]),  # blurry (Laplacian var 0 < 40) -> ignored
+    ]
+    idx_holder = {"i": 0}
+
+    def analyze_s1(img):
+        _, faces_out = scenario1_frames[idx_holder["i"]]
+        idx_holder["i"] += 1
+        return img, faces_out
+
+    monkeypatch.setattr(cv2, "VideoCapture", make_fake_cap([f for f, _ in scenario1_frames], fps=2.0))
+    monkeypatch.setattr(face, "analyze_array", analyze_s1)
+
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "One Stranger Frame",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "10:05",
+            "media": (io.BytesIO(b"\x00" * 32), "s1.mp4"),
+        },
+    )
+    with app.app_context():
+        db = get_db()
+        assert db.execute("SELECT COUNT(*) FROM match_alert").fetchone()[0] == 0
+        s_row = db.execute("SELECT processing_note FROM sighting WHERE sighting_id=2").fetchone()
+        assert "2 faces ignored (small/blurry" in (s_row["processing_note"] or "")
+
+    # 4) Stranger frame appears FIRST, then true person at 3 later frames -> alert with support_frames == 3
+    # At fps=1.0, VIDEO_SAMPLE_FPS=2 -> step=1, so frames 0,1,2,3 are at 0s, 1s, 2s, 3s
+    scenario2_frames = [
+        (sharp, [((10, 10, 80, 80), v_010)]),  # t=0s stranger
+        (sharp, [((10, 10, 80, 80), v_055)]),  # t=1s hit 1
+        (sharp, [((10, 10, 80, 80), v_050)]),  # t=2s hit 2
+        (sharp, [((10, 10, 80, 80), v_055)]),  # t=3s hit 3
+    ]
+    idx_holder["i"] = 0
+
+    def analyze_s2(img):
+        _, faces_out = scenario2_frames[idx_holder["i"]]
+        idx_holder["i"] += 1
+        return img, faces_out
+
+    monkeypatch.setattr(cv2, "VideoCapture", make_fake_cap([f for f, _ in scenario2_frames], fps=1.0))
+    monkeypatch.setattr(face, "analyze_array", analyze_s2)
+
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Later 3 Frames",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "10:10",
+            "media": (io.BytesIO(b"\x00" * 32), "s2.mp4"),
+        },
+    )
+    with app.app_context():
+        a1 = get_db().execute(
+            "SELECT match_id, support_frames, first_seen_sec, last_seen_sec FROM match_alert WHERE sighting_id=3"
+        ).fetchone()
+        assert a1 is not None
+        assert a1["support_frames"] == 3
+        assert a1["first_seen_sec"] == 1.0
+        assert a1["last_seen_sec"] == 3.0
+
+    alerts_html = client.get("/alerts").get_data(as_text=True)
+    assert "Seen in 3 frames, from 0:01 to 0:03" in alerts_html
+    detail_html = client.get(f"/alerts/{a1['match_id']}").get_data(as_text=True)
+    assert "Seen in 3 frames, from 0:01 to 0:03" in detail_html
+    assert "<video id=\"alert-video-player\" controls" in detail_html
+
+    # 5) Single frame scoring 0.65 (>= 0.60 strong) -> alert with single-frame warning label
+    scenario3_frames = [
+        (sharp, [((10, 10, 80, 80), v_065)]),
+    ]
+    idx_holder["i"] = 0
+
+    def analyze_s3(img):
+        _, faces_out = scenario3_frames[idx_holder["i"]]
+        idx_holder["i"] += 1
+        return img, faces_out
+
+    monkeypatch.setattr(cv2, "VideoCapture", make_fake_cap([f for f, _ in scenario3_frames], fps=2.0))
+    monkeypatch.setattr(face, "analyze_array", analyze_s3)
+
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Strong Single Frame",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "10:15",
+            "media": (io.BytesIO(b"\x00" * 32), "s3.mp4"),
+        },
+    )
+    with app.app_context():
+        a2 = get_db().execute(
+            "SELECT match_id, support_frames FROM match_alert WHERE sighting_id=4"
+        ).fetchone()
+        assert a2 is not None
+        assert a2["support_frames"] == 1
+
+    assert "Single frame match: check carefully" in client.get("/alerts").get_data(as_text=True)
+    assert "Single frame match: check carefully" in client.get(f"/alerts/{a2['match_id']}").get_data(as_text=True)
+
+
+def test_rematch_alert_image_video_permissions_limits_and_migrate(app, client, monkeypatch):
+    import os
+    import sqlite3
+    from app import alerts as alerts_mod
+    from app.db import get_db, migrate_db
+
+    sharp = np.zeros((160, 160, 3), dtype=np.uint8)
+    sharp[::2, ::2] = 255
+
+    # 1) Migrate twice is safe and adds rematch columns + last_recheck_at
+    legacy_db_path = os.path.join(app.config["UPLOAD_DIR"], "legacy_rematch_mig.db")
+    lconn = sqlite3.connect(legacy_db_path)
+    lconn.row_factory = sqlite3.Row
+    lconn.executescript(
+        """
+        CREATE TABLE missing_person_case (
+            case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            photo TEXT NOT NULL,
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE sighting (
+            sighting_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media TEXT NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'image',
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE match_alert (
+            match_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL,
+            sighting_id INTEGER NOT NULL,
+            similarity_score REAL NOT NULL,
+            verification_status TEXT NOT NULL DEFAULT 'pending'
+        );
+        """
+    )
+    assert migrate_db(lconn)
+    migrate_db(lconn)
+    ma_cols = {r[1] for r in lconn.execute("PRAGMA table_info(match_alert)").fetchall()}
+    mc_cols = {r[1] for r in lconn.execute("PRAGMA table_info(missing_person_case)").fetchall()}
+    lconn.close()
+    assert {"rematch_count", "last_rematch_at", "previous_score", "rematch_status", "rematch_note"}.issubset(ma_cols)
+    assert "last_recheck_at" in mc_cols
+
+    # Setup: owner publishes Case 1 (emb [1, 0]) and uploads image Sighting 1 (emb [0.80, 0.60] -> cos 0.80)
+    v_080 = np.array([0.80, 0.60], dtype=np.float32)
+    v_055 = np.array([0.55, float(np.sqrt(1.0 - 0.55**2))], dtype=np.float32)
+    v_020 = np.array([0.20, float(np.sqrt(1.0 - 0.20**2))], dtype=np.float32)
+
+    monkeypatch.setattr(
+        face,
+        "analyze",
+        lambda p: (sharp.copy(), [((10, 10, 80, 80), np.array([1.0, 0.0], dtype=np.float32))]),
+    )
+    register_and_login(client, email="rmowner@x.com", name="RM Owner")
+    client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={"name": "Rematch Person", "photo": (io.BytesIO(PNG), "case.png")},
+    )
+
+    monkeypatch.setattr(
+        face,
+        "analyze",
+        lambda p: (sharp.copy(), [((10, 10, 80, 80), v_080)]),
+    )
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Gate A",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "12:00",
+            "media": (io.BytesIO(PNG), "s_img.png"),
+        },
+    )
+
+    with app.app_context():
+        row0 = get_db().execute("SELECT match_id, similarity_score, frame_path FROM match_alert WHERE match_id=1").fetchone()
+        assert row0 is not None
+        old_frame = row0["frame_path"]
+        assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], old_frame))
+
+    # Another user gets 404 on rematch and rematch-status
+    register_and_login(client, email="intruder@x.com", name="Intruder")
+    assert client.post("/alerts/1/rematch").status_code == 404
+    assert client.get("/alerts/1/rematch-status").status_code == 404
+
+    # Log back in as owner
+    client.post("/login", data={"email": "rmowner@x.com", "password": "secret1"})
+
+    # 2) Re-run image match -> score & frame_path change, rematch_count=1, previous_score=old, old file removed
+    monkeypatch.setattr(
+        face,
+        "analyze",
+        lambda p: (sharp.copy(), [((15, 15, 80, 80), v_055)]),
+    )
+    r_rm1 = client.post("/alerts/1/rematch", follow_redirects=True)
+    html1 = r_rm1.get_data(as_text=True)
+    assert "Matching re-run. Score 0.80 -&gt; 0.55. Still above the threshold." in html1
+    assert "Previous score 0.80" in html1
+
+    with app.app_context():
+        row1 = get_db().execute(
+            "SELECT similarity_score, previous_score, rematch_count, frame_path, verification_status FROM match_alert WHERE match_id=1"
+        ).fetchone()
+        assert abs(row1["similarity_score"] - 0.55) < 0.01
+        assert abs(row1["previous_score"] - 0.80) < 0.01
+        assert row1["rematch_count"] == 1
+        assert row1["verification_status"] == "pending"
+        assert row1["frame_path"] == "match_1_r1.jpg"
+        assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], "match_1_r1.jpg"))
+        assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], old_frame))
+
+    # 3) Re-run that falls below threshold keeps alert & status, saves new score, shows amber banner
+    monkeypatch.setattr(
+        face,
+        "analyze",
+        lambda p: (sharp.copy(), [((15, 15, 80, 80), v_020)]),
+    )
+    r_rm2 = client.post("/alerts/1/rematch", follow_redirects=True)
+    html2 = r_rm2.get_data(as_text=True)
+    assert "below the threshold. Please check the photos carefully." in html2
+    assert "This match is now below the matching threshold. Please compare the photos carefully." in html2
+
+    with app.app_context():
+        row2 = get_db().execute(
+            "SELECT similarity_score, rematch_count, frame_path, verification_status FROM match_alert WHERE match_id=1"
+        ).fetchone()
+        assert abs(row2["similarity_score"] - 0.20) < 0.01
+        assert row2["rematch_count"] == 2
+        assert row2["verification_status"] == "pending"
+        assert row2["frame_path"] == "match_1_r2.jpg"
+
+    # 4) 'no_face' keeps old score and image
+    monkeypatch.setattr(face, "analyze", lambda p: (sharp.copy(), []))
+    r_rm3 = client.post("/alerts/1/rematch", follow_redirects=True)
+    assert "No usable face found this time. The previous result was kept." in r_rm3.get_data(as_text=True)
+    with app.app_context():
+        row3 = get_db().execute(
+            "SELECT similarity_score, rematch_count, frame_path FROM match_alert WHERE match_id=1"
+        ).fetchone()
+        assert abs(row3["similarity_score"] - 0.20) < 0.01
+        assert row3["rematch_count"] == 2
+        assert row3["frame_path"] == "match_1_r2.jpg"
+
+    # 5) REMATCH_MAX limit is enforced
+    app.config["REMATCH_MAX"] = 2
+    r_max = client.post("/alerts/1/rematch", follow_redirects=True)
+    assert "You have reached the re-run limit for this match." in r_max.get_data(as_text=True)
+    app.config["REMATCH_MAX"] = 10
+
+    # 6) Confirmed match is refused
+    client.post("/alerts/1/confirm")
+    r_conf = client.post("/alerts/1/rematch", follow_redirects=True)
+    assert "Confirmed matches cannot be re-run." in r_conf.get_data(as_text=True)
+
+    # 7) Video re-run calls job function (monkeypatched) and sets rematch_status='running'
+    with app.app_context():
+        db = get_db()
+        cur_s = db.execute(
+            "INSERT INTO sighting (media, media_type, location, date_time, submitted_by) VALUES ('v.mp4', 'video', 'Lot B', '2026-12-27 13:00', 1)"
+        )
+        vid_sid = cur_s.lastrowid
+        cur_a = db.execute(
+            "INSERT INTO match_alert (case_id, sighting_id, similarity_score, frame_time_sec, support_frames) VALUES (1, ?, 0.65, 5.0, 2)",
+            (vid_sid,),
+        )
+        vid_mid = cur_a.lastrowid
+        db.commit()
+
+    called_video_rematch = []
+    monkeypatch.setattr(alerts_mod, "start_video_rematch", lambda app_obj, mid: called_video_rematch.append(mid))
+    r_vrm = client.post(f"/alerts/{vid_mid}/rematch", follow_redirects=True)
+    assert "Re-run started. This page updates when it finishes." in r_vrm.get_data(as_text=True)
+    assert called_video_rematch == [vid_mid]
+    status_json = client.get(f"/alerts/{vid_mid}/rematch-status").get_json()
+    assert status_json["status"] == "running"
+
+
+def test_video_segments_appearances_gap_rematch_delete_and_migrate(app, client, monkeypatch):
+    import os
+    import sqlite3
+    import cv2
+    from app import matching
+    from app.db import get_db, migrate_db
+
+    sharp = np.zeros((160, 160, 3), dtype=np.uint8)
+    sharp[::2, ::2] = 255
+
+    # 1) Migrate twice is safe and creates match_segment
+    legacy_db_path = os.path.join(app.config["UPLOAD_DIR"], "legacy_seg_mig.db")
+    lconn = sqlite3.connect(legacy_db_path)
+    lconn.row_factory = sqlite3.Row
+    lconn.executescript(
+        """
+        CREATE TABLE missing_person_case (
+            case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            photo TEXT NOT NULL,
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE sighting (
+            sighting_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media TEXT NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'image',
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE match_alert (
+            match_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL,
+            sighting_id INTEGER NOT NULL,
+            similarity_score REAL NOT NULL,
+            verification_status TEXT NOT NULL DEFAULT 'pending'
+        );
+        """
+    )
+    assert migrate_db(lconn)
+    migrate_db(lconn)
+    has_seg_tbl = lconn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_segment'"
+    ).fetchone()
+    lconn.close()
+    assert has_seg_tbl is not None
+
+    # Setup Case 1 with embedding [1, 0]
+    monkeypatch.setattr(
+        face,
+        "analyze",
+        lambda p: (sharp.copy(), [((10, 10, 80, 80), np.array([1.0, 0.0], dtype=np.float32))]),
+    )
+    register_and_login(client, email="segowner@x.com", name="Seg Owner")
+    client.post(
+        "/cases/new",
+        content_type="multipart/form-data",
+        data={"name": "Segment Target", "photo": (io.BytesIO(PNG), "case.png")},
+    )
+
+    def cos_vec(score):
+        return np.array([score, float(np.sqrt(max(0.0, 1.0 - score**2)))], dtype=np.float32)
+
+    v_hit = cos_vec(0.50)     # >= 0.40 segment threshold, < 0.60 strong score
+    v_weak = cos_vec(0.45)    # >= 0.40, 1 frame -> 'weak'
+    v_strong = cos_vec(0.70)  # >= 0.60 -> 'strong'
+    v_stranger = cos_vec(0.20)
+
+    def make_cap(n_frames, fps=10.0):
+        class FakeCap:
+            def __init__(self, _path):
+                self.i = 0
+
+            def isOpened(self):
+                return True
+
+            def get(self, prop):
+                return fps if prop == cv2.CAP_PROP_FPS else 0.0
+
+            def read(self):
+                if self.i >= n_frames:
+                    return False, None
+                self.i += 1
+                return True, sharp.copy()
+
+            def release(self):
+                pass
+
+        return FakeCap
+
+    # 2) Video with only weak single hit + small/edge-cutoff faces -> NO alert
+    app.config["VIDEO_SAMPLE_FPS"] = 10  # sample every frame at fps=10
+    weak_map = {
+        20: [((10, 10, 80, 80), v_weak)],    # 2.0s: 1 weak hit
+        40: [((0, 10, 80, 80), v_strong)],   # 4.0s: cut off at x=0 -> ignored
+        50: [((90, 10, 80, 80), v_strong)],  # 5.0s: cut off at x+w=170 >= 160 -> ignored
+        60: [((10, 10, 30, 80), v_strong)],  # 6.0s: too narrow (30 < 60) -> ignored
+    }
+    idx_w = {"i": 0}
+    monkeypatch.setattr(cv2, "VideoCapture", make_cap(70, fps=10.0))
+    monkeypatch.setattr(
+        face,
+        "analyze_array",
+        lambda img: (img, weak_map.get(idx_w.__setitem__("i", idx_w["i"] + 1) or (idx_w["i"] - 1), [])),
+    )
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Weak Only",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "14:00",
+            "media": (io.BytesIO(b"\x00" * 32), "weak.mp4"),
+        },
+    )
+    with app.app_context():
+        assert get_db().execute("SELECT COUNT(*) FROM match_alert").fetchone()[0] == 0
+
+    # 3) Multi-appearance video:
+    #    - 5-7s (frames 50, 60, 70 at fps=10) -> 3 frames ('likely')
+    #    - 10s stranger (0.20)
+    #    - 16-17s (frames 160, 170) -> 2 frames ('likely')
+    #    - 22s (frame 220) -> 1 frame ('weak')
+    #    Proves early hit at 5s does NOT stop scan (16-17s & 22s still found).
+    multi_map = {
+        50: [((10, 10, 80, 80), v_hit)],
+        60: [((10, 10, 80, 80), v_strong)],
+        70: [((10, 10, 80, 80), v_hit)],
+        100: [((10, 10, 80, 80), v_stranger)],
+        160: [((10, 10, 80, 80), v_hit)],
+        170: [((10, 10, 80, 80), v_hit)],
+        220: [((10, 10, 80, 80), v_weak)],
+    }
+    idx_m = {"i": 0}
+    monkeypatch.setattr(cv2, "VideoCapture", make_cap(240, fps=10.0))
+
+    def analyze_multi(img):
+        fnum = idx_m["i"]
+        idx_m["i"] += 1
+        return img, multi_map.get(fnum, [])
+
+    monkeypatch.setattr(face, "analyze_array", analyze_multi)
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Main Concourse",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "14:10",
+            "media": (io.BytesIO(b"\x00" * 32), "multi.mp4"),
+        },
+    )
+    with app.app_context():
+        db = get_db()
+        alert_row = db.execute("SELECT * FROM match_alert WHERE sighting_id=2").fetchone()
+        assert alert_row is not None
+        mid = alert_row["match_id"]
+        segs = db.execute(
+            "SELECT * FROM match_segment WHERE match_id=? ORDER BY start_sec ASC",
+            (mid,),
+        ).fetchall()
+        assert len(segs) == 3
+        assert (segs[0]["start_sec"], segs[0]["end_sec"], segs[0]["frame_count"], segs[0]["strength"]) == (5.0, 7.0, 3, "strong")
+        assert (segs[1]["start_sec"], segs[1]["end_sec"], segs[1]["frame_count"], segs[1]["strength"]) == (16.0, 17.0, 2, "likely")
+        assert (segs[2]["start_sec"], segs[2]["end_sec"], segs[2]["frame_count"], segs[2]["strength"]) == (22.0, 22.0, 1, "weak")
+        old_seg_files = [s["evidence_image"] for s in segs]
+        for fname in old_seg_files:
+            assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], fname))
+
+    alerts_html = client.get("/alerts").get_data(as_text=True)
+    assert "3 appearances, first at 0:05" in alerts_html
+
+    detail_html = client.get(f"/alerts/{mid}").get_data(as_text=True)
+    assert "Appearances in this video (3)" in detail_html
+    assert "The whole video was scanned." in detail_html
+    assert "0:05 - 0:07" in detail_html
+    assert "0:16 - 0:17" in detail_html
+    assert "0:22 - 0:22" in detail_html
+    assert "Jump to 0:06" in detail_html
+    assert "Jump to 0:16" in detail_html
+    assert "Show 1 weak possibility" in detail_html
+
+    # 4) Gap handling: 2.9s apart merge, 3.1s apart split
+    #    t=1.0s, t=3.9s (gap=2.9s < 3.0 -> merge!), t=7.0s (gap=3.1s >= 3.0 -> split!)
+    gap_map = {
+        10: [((10, 10, 80, 80), v_hit)],
+        39: [((10, 10, 80, 80), v_hit)],
+        70: [((10, 10, 80, 80), v_strong)],
+    }
+    idx_g = {"i": 0}
+    monkeypatch.setattr(cv2, "VideoCapture", make_cap(80, fps=10.0))
+    monkeypatch.setattr(
+        face,
+        "analyze_array",
+        lambda img: (img, gap_map.get(idx_g.__setitem__("i", idx_g["i"] + 1) or (idx_g["i"] - 1), [])),
+    )
+    client.post(
+        "/sightings/new",
+        content_type="multipart/form-data",
+        data={
+            "location": "Gap Test",
+            "sighting_date": "2026-12-27",
+            "sighting_time": "14:20",
+            "media": (io.BytesIO(b"\x00" * 32), "gap.mp4"),
+        },
+    )
+    with app.app_context():
+        db = get_db()
+        gap_alert = db.execute("SELECT match_id FROM match_alert WHERE sighting_id=3").fetchone()
+        gap_segs = db.execute(
+            "SELECT start_sec, end_sec, frame_count FROM match_segment WHERE match_id=? ORDER BY start_sec ASC",
+            (gap_alert["match_id"],),
+        ).fetchall()
+        assert len(gap_segs) == 2
+        assert (gap_segs[0]["start_sec"], gap_segs[0]["end_sec"], gap_segs[0]["frame_count"]) == (1.0, 3.9, 2)
+        assert (gap_segs[1]["start_sec"], gap_segs[1]["end_sec"], gap_segs[1]["frame_count"]) == (7.0, 7.0, 1)
+
+    # 5) Rematch replaces old segments and deletes old segment files
+    rematch_map = {
+        20: [((10, 10, 80, 80), v_strong)],
+        25: [((10, 10, 80, 80), v_strong)],
+    }
+    idx_r = {"i": 0}
+    monkeypatch.setattr(cv2, "VideoCapture", make_cap(40, fps=10.0))
+    monkeypatch.setattr(
+        face,
+        "analyze_array",
+        lambda img: (img, rematch_map.get(idx_r.__setitem__("i", idx_r["i"] + 1) or (idx_r["i"] - 1), [])),
+    )
+    with app.app_context():
+        res = matching.rematch_alert(get_db(), mid)
+        assert res["result"] == "updated"
+        new_segs = get_db().execute(
+            "SELECT * FROM match_segment WHERE match_id=?", (mid,)
+        ).fetchall()
+        assert len(new_segs) == 1
+        assert (new_segs[0]["start_sec"], new_segs[0]["end_sec"], new_segs[0]["frame_count"]) == (2.0, 2.5, 2)
+        new_seg_file = new_segs[0]["evidence_image"]
+        assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], new_seg_file))
+        for old_f in old_seg_files:
+            assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], old_f))
+
+    # 6) Deleting the case removes segment rows and segment files
+    client.post("/cases/1/delete")
+    with app.app_context():
+        assert get_db().execute("SELECT COUNT(*) FROM match_segment").fetchone()[0] == 0
+        assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], new_seg_file))
+
+
+def test_email_notifications_batching_privacy_account_typo_and_migrate(app, client, monkeypatch, capsys):
+    import os
+    import smtplib
+    import sqlite3
+    from app import notify
+    from app.db import get_db, migrate_db
+
+    # 1) Migrate on legacy DB marks pre-existing alerts notified_at so they are NOT emailed
+    legacy_db_path = os.path.join(app.config["UPLOAD_DIR"], "legacy_email_mig.db")
+    lconn = sqlite3.connect(legacy_db_path)
+    lconn.row_factory = sqlite3.Row
+    lconn.executescript(
+        """
+        CREATE TABLE users (
+            user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL
+        );
+        CREATE TABLE missing_person_case (
+            case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            photo TEXT NOT NULL,
+            reported_by INTEGER NOT NULL
+        );
+        CREATE TABLE sighting (
+            sighting_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media TEXT NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'image',
+            submitted_by INTEGER NOT NULL
+        );
+        CREATE TABLE match_alert (
+            match_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL,
+            sighting_id INTEGER NOT NULL,
+            similarity_score REAL NOT NULL,
+            verification_status TEXT NOT NULL DEFAULT 'pending'
+        );
+        INSERT INTO users (name, email, password_hash) VALUES ('Old', 'old@x.com', 'h');
+        INSERT INTO missing_person_case (name, photo, reported_by) VALUES ('Old Case', 'p.png', 1);
+        INSERT INTO sighting (media, submitted_by) VALUES ('s.png', 1);
+        INSERT INTO match_alert (case_id, sighting_id, similarity_score) VALUES (1, 1, 0.8);
+        """
+    )
+    assert migrate_db(lconn)
+    migrate_db(lconn)
+    old_notified = lconn.execute("SELECT notified_at FROM match_alert WHERE match_id=1").fetchone()[0]
+    u_cols = {r[1] for r in lconn.execute("PRAGMA table_info(users)").fetchall()}
+    lconn.close()
+    assert old_notified is not None
+    assert "notify_email" in u_cols
+
+    # 2) Registration typo warning (does not block registration)
+    r_typo = client.post(
+        "/register",
+        data={"name": "Sona", "email": "sona@gamil.com", "password": "secret1"},
+        follow_redirects=True,
+    )
+    assert "Did you mean sona@gmail.com?" in r_typo.get_data(as_text=True)
+
+    # Setup 2 owners + 1 uploader in app DB
+    app.config["NOTIFY_BATCH_SECONDS"] = 0
+    app.config["NOTIFY_MAX_ATTEMPTS"] = 3
+    app.config["SMTP_HOST"] = "smtp.example.com"
+    app.config["SMTP_PORT"] = 587
+    app.config["SMTP_USER"] = "bot@example.com"
+    app.config["SMTP_PASSWORD"] = "pw"
+    app.config["MAIL_FROM"] = "bot@example.com"
+
+    sent_messages = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=20):
+            self.host = host
+            self.port = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, user, pw):
+            pass
+
+        def send_message(self, msg):
+            sent_messages.append(msg)
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+
+    with app.app_context():
+        db = get_db()
+        db.execute("INSERT INTO users (name, email, password_hash) VALUES ('Owner One', 'o1@x.com', 'h')")
+        db.execute("INSERT INTO users (name, email, password_hash) VALUES ('Owner Two', 'o2@x.com', 'h')")
+        db.execute("INSERT INTO users (name, email, password_hash) VALUES ('Uploader', 'up@x.com', 'h')")
+        # Owner One has 2 cases (one with CRLF header injection attempt in name)
+        db.execute("INSERT INTO missing_person_case (name, photo, reported_by, status) VALUES ('Asha\r\nBcc: x@y.com', 'p1.png', 2, 'approved')")
+        db.execute("INSERT INTO missing_person_case (name, photo, reported_by, status) VALUES ('Rohan', 'p2.png', 2, 'approved')")
+        # Owner Two has 1 case
+        db.execute("INSERT INTO missing_person_case (name, photo, reported_by, status) VALUES ('Vikram', 'p3.png', 3, 'approved')")
+        # Sightings by Uploader (user_id=4)
+        db.execute("INSERT INTO sighting (media, media_type, location, submitted_by) VALUES ('s1.png', 'image', 'Secret Loc', 4)")
+        db.execute("INSERT INTO sighting (media, media_type, location, submitted_by) VALUES ('s2.png', 'image', 'Secret Loc 2', 4)")
+        # 2 pending alerts for Case 1 (Asha), 1 pending alert for Case 2 (Rohan), 1 rejected for Case 2, 1 pending for Case 3 (Vikram)
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score, frame_path) VALUES (1, 1, 0.87, 'match_1.jpg')")
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score, frame_path) VALUES (1, 2, 0.77, 'match_2.jpg')")
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score, frame_path) VALUES (2, 1, 0.66, 'match_3.jpg')")
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score, verification_status) VALUES (2, 2, 0.61, 'rejected')")
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score) VALUES (3, 1, 0.71)")
+        db.commit()
+
+    # 3) Batching: 2 owners -> 2 emails; Owner 1 gets 1 email listing both cases ("2 new possible matches" & "1 new possible match")
+    assert notify.send_pending_notifications(app) == 2
+    assert len(sent_messages) == 2
+
+    msg_o1 = next(m for m in sent_messages if m["To"] == "o1@x.com")
+    msg_o2 = next(m for m in sent_messages if m["To"] == "o2@x.com")
+    assert "Bcc" not in msg_o1
+    assert "\r" not in msg_o1["Subject"] and "\n" not in msg_o1["Subject"]
+
+    plain_o1 = msg_o1.get_body(preferencelist=("plain",)).get_content()
+    html_o1 = msg_o1.get_body(preferencelist=("html",)).get_content()
+    for body in (plain_o1, html_o1):
+        assert "2 new possible matches" in body
+        assert "Rohan: 1 new possible match" in body
+        assert "Uploader" not in body
+        assert "Secret Loc" not in body
+        assert "0.87" not in body
+        assert "match_1.jpg" not in body
+        assert "/media/" not in body
+
+    assert "Vikram: 1 new possible match" in msg_o2.get_body(preferencelist=("plain",)).get_content()
+
+    # Same alert is never emailed twice
+    sent_messages.clear()
+    assert notify.send_pending_notifications(app) == 0
+    assert len(sent_messages) == 0
+
+    # 4) Owner with notify_email = 0 gets no email
+    with app.app_context():
+        db = get_db()
+        db.execute("UPDATE users SET notify_email=0 WHERE user_id=2")
+        db.execute("INSERT INTO sighting (media, media_type, submitted_by) VALUES ('s3.png', 'image', 4)")
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score) VALUES (1, 3, 0.72)")
+        db.commit()
+    assert notify.send_pending_notifications(app) == 0
+    assert len(sent_messages) == 0
+
+    # 5) SMTP failure increments notify_attempts, stores notify_error, does not raise, stops after NOTIFY_MAX_ATTEMPTS
+    class FailingSMTP:
+        def __init__(self, *args, **kwargs):
+            raise OSError("SMTP down")
+
+    monkeypatch.setattr(smtplib, "SMTP", FailingSMTP)
+    with app.app_context():
+        db = get_db()
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score) VALUES (3, 2, 0.75)")
+        db.commit()
+
+    for _ in range(4):
+        assert notify.send_pending_notifications(app) == 0
+
+    with app.app_context():
+        fail_row = get_db().execute(
+            "SELECT notify_attempts, notify_error, notified_at FROM match_alert WHERE case_id=3 AND sighting_id=2"
+        ).fetchone()
+        assert fail_row["notify_attempts"] == 3  # stopped after NOTIFY_MAX_ATTEMPTS=3
+        assert "SMTP down" in fail_row["notify_error"]
+        assert fail_row["notified_at"] is None
+
+    # 6) Disabled mode (no SMTP_HOST) prints console line and marks alerts notified
+    app.config["SMTP_HOST"] = ""
+    with app.app_context():
+        db = get_db()
+        db.execute("INSERT INTO match_alert (case_id, sighting_id, similarity_score) VALUES (3, 3, 0.79)")
+        db.commit()
+    capsys.readouterr()
+    assert notify.send_pending_notifications(app) == 1
+    out = capsys.readouterr().out
+    assert "[email disabled] would email o2@x.com:" in out
+    with app.app_context():
+        dis_row = get_db().execute(
+            "SELECT notified_at FROM match_alert WHERE case_id=3 AND sighting_id=3"
+        ).fetchone()
+        assert dis_row["notified_at"] is not None
+
+    # 7) Account page toggles notify_email & test email button is rate limited (60s)
+    client.post("/login", data={"email": "sona@gamil.com", "password": "secret1"})
+    r_acc = client.get("/account")
+    assert r_acc.status_code == 200
+    assert "sona@gamil.com" in r_acc.get_data(as_text=True)
+
+    client.post("/account", data={}, follow_redirects=True)  # unchecked -> 0
+    with app.app_context():
+        assert get_db().execute("SELECT notify_email FROM users WHERE email='sona@gamil.com'").fetchone()[0] == 0
+    client.post("/account", data={"notify_email": "1"}, follow_redirects=True)  # checked -> 1
+    with app.app_context():
+        assert get_db().execute("SELECT notify_email FROM users WHERE email='sona@gamil.com'").fetchone()[0] == 1
+
+    r_t1 = client.post("/account/test-email", follow_redirects=True)
+    assert "Email is not configured on this server (SMTP settings missing)" in r_t1.get_data(as_text=True)
+    r_t2 = client.post("/account/test-email", follow_redirects=True)
+    assert "Please wait 60 seconds" in r_t2.get_data(as_text=True)
 

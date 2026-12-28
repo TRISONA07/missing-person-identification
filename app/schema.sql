@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS match_segment;
 DROP TABLE IF EXISTS match_alert;
 DROP TABLE IF EXISTS sighting_face;
 DROP TABLE IF EXISTS case_face;
@@ -16,7 +17,8 @@ CREATE TABLE users (
     phone         TEXT,
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL DEFAULT 'public'
-                  CHECK (role IN ('public', 'authorized', 'admin'))
+                  CHECK (role IN ('public', 'authorized', 'admin')),
+    notify_email  INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE missing_person_case (
@@ -56,6 +58,7 @@ CREATE TABLE missing_person_case (
                                CHECK (index_status IN ('queued', 'indexing', 'done', 'no_face', 'failed')),
     edit_count                 INTEGER NOT NULL DEFAULT 0,
     edited_at                  TEXT,
+    last_recheck_at            TEXT,
     reported_by                INTEGER NOT NULL REFERENCES users(user_id),
     created_at                 TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -139,7 +142,31 @@ CREATE TABLE match_alert (
                         CHECK (verification_status IN ('pending', 'confirmed', 'rejected')),
     verified_by         INTEGER REFERENCES users(user_id),
     notified            INTEGER NOT NULL DEFAULT 0,
-    from_recheck        INTEGER NOT NULL DEFAULT 0
+    from_recheck        INTEGER NOT NULL DEFAULT 0,
+    support_frames      INTEGER,
+    first_seen_sec      REAL,
+    last_seen_sec       REAL,
+    rematch_count       INTEGER NOT NULL DEFAULT 0,
+    last_rematch_at     TEXT,
+    previous_score      REAL,
+    rematch_status      TEXT NOT NULL DEFAULT 'idle',
+    rematch_note        TEXT,
+    notified_at         TEXT,
+    notify_attempts     INTEGER NOT NULL DEFAULT 0,
+    notify_error        TEXT,
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE match_segment (
+    segment_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id       INTEGER NOT NULL REFERENCES match_alert(match_id) ON DELETE CASCADE,
+    start_sec      REAL NOT NULL,
+    end_sec        REAL NOT NULL,
+    frame_count    INTEGER NOT NULL,
+    best_score     REAL NOT NULL,
+    best_sec       REAL NOT NULL,
+    evidence_image TEXT,
+    strength       TEXT NOT NULL CHECK (strength IN ('strong', 'likely', 'weak'))
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_match_case_sighting ON match_alert(case_id, sighting_id);

@@ -61,6 +61,7 @@ MISSING_PERSON_CASE_COLUMNS = [
     ("index_status", "TEXT NOT NULL DEFAULT 'done'"),
     ("edit_count", "INTEGER NOT NULL DEFAULT 0"),
     ("edited_at", "TEXT"),
+    ("last_recheck_at", "TEXT"),
 ]
 
 SIGHTING_COLUMNS = [
@@ -79,6 +80,18 @@ SIGHTING_COLUMNS = [
 MATCH_ALERT_COLUMNS = [
     ("notified", "INTEGER NOT NULL DEFAULT 0"),
     ("from_recheck", "INTEGER NOT NULL DEFAULT 0"),
+    ("support_frames", "INTEGER"),
+    ("first_seen_sec", "REAL"),
+    ("last_seen_sec", "REAL"),
+    ("rematch_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_rematch_at", "TEXT"),
+    ("previous_score", "REAL"),
+    ("rematch_status", "TEXT NOT NULL DEFAULT 'idle'"),
+    ("rematch_note", "TEXT"),
+    ("notified_at", "TEXT"),
+    ("notify_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("notify_error", "TEXT"),
+    ("created_at", "TEXT"),
 ]
 
 
@@ -207,6 +220,18 @@ def migrate_db(db=None):
 
     _migrate_sighting_table(conn, changes)
 
+    has_users = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+    ).fetchone()
+    if has_users:
+        user_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "notify_email" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN notify_email INTEGER NOT NULL DEFAULT 1")
+            changes.append("Added users.notify_email")
+
     has_match_alert = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_alert'"
     ).fetchone()
@@ -215,10 +240,16 @@ def migrate_db(db=None):
             row["name"]
             for row in conn.execute("PRAGMA table_info(match_alert)").fetchall()
         }
+        added_notified_at = "notified_at" not in alert_cols
+        added_created_at = "created_at" not in alert_cols
         for col_name, col_type in MATCH_ALERT_COLUMNS:
             if col_name not in alert_cols:
                 conn.execute(f"ALTER TABLE match_alert ADD COLUMN {col_name} {col_type}")
                 changes.append(f"Added match_alert.{col_name}")
+        if added_notified_at:
+            conn.execute("UPDATE match_alert SET notified_at = datetime('now') WHERE notified_at IS NULL")
+        if added_created_at:
+            conn.execute("UPDATE match_alert SET created_at = datetime('now') WHERE created_at IS NULL")
 
     has_case_face = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_face'"
@@ -293,6 +324,25 @@ def migrate_db(db=None):
                 "CREATE UNIQUE INDEX IF NOT EXISTS ux_match_case_sighting ON match_alert(case_id, sighting_id)"
             )
             changes.append("Created unique index ux_match_case_sighting")
+
+    has_match_segment = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_segment'"
+    ).fetchone()
+    if not has_match_segment:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS match_segment (
+                segment_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+                match_id       INTEGER NOT NULL REFERENCES match_alert(match_id) ON DELETE CASCADE,
+                start_sec      REAL NOT NULL,
+                end_sec        REAL NOT NULL,
+                frame_count    INTEGER NOT NULL,
+                best_score     REAL NOT NULL,
+                best_sec       REAL NOT NULL,
+                evidence_image TEXT,
+                strength       TEXT NOT NULL CHECK (strength IN ('strong', 'likely', 'weak'))
+            )"""
+        )
+        changes.append("Created table match_segment")
 
     conn.commit()
     return changes
@@ -435,11 +485,29 @@ def geocode_cases_command():
     click.echo(f"Geocoded cases: {found} found, {not_found} not found, {errors} errors.")
 
 
+@click.command("test-email")
+@click.argument("email")
+@with_appcontext
+def test_email_command(email):
+    """Send a test email to EMAIL using configured SMTP settings."""
+    from . import notify
+    try:
+        msg = notify.build_test_email(email)
+        status = notify.send_email(msg)
+        if status == "disabled":
+            click.echo("Email is not configured on this server (SMTP settings missing).")
+        else:
+            click.echo(f"Test email sent to {email}.")
+    except Exception as exc:
+        click.echo(f"Failed to send test email: {exc}")
+
+
 def init_app(app):
     app.teardown_appcontext(close_db)
     app.cli.add_command(init_db_command)
     app.cli.add_command(migrate_command)
     app.cli.add_command(migrate_db_command)
+    app.cli.add_command(test_email_command)
     app.cli.add_command(make_admin_command)
     app.cli.add_command(reindex_faces_command)
     app.cli.add_command(geocode_cases_command)

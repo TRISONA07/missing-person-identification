@@ -94,9 +94,9 @@
     </div>
     <div id="cases-map-canvas" class="map-box map-canvas-lg" aria-label="Missing person cases map"></div>
     <div class="map-legend">
-      <span class="map-legend-item"><span class="map-dot" style="background:#DC2626;"></span> &le; 7 days missing</span>
-      <span class="map-legend-item"><span class="map-dot" style="background:#EA580C;"></span> &le; 30 days missing</span>
-      <span class="map-legend-item"><span class="map-dot" style="background:#64748B;"></span> &gt; 30 days missing</span>
+      <span class="map-legend-item"><span class="map-dot" style="background:var(--danger);"></span> &le; 7 days missing</span>
+      <span class="map-legend-item"><span class="map-dot" style="background:#B26A00;"></span> &le; 30 days missing</span>
+      <span class="map-legend-item"><span class="map-dot" style="background:#6B7076;"></span> &gt; 30 days missing</span>
     </div>
   </section>
 </div>
@@ -198,7 +198,7 @@
       if (c.place) {
         var placeNode = document.createElement('div');
         placeNode.textContent = c.place;
-        placeNode.style.cssText = 'font-size:0.82em; color:#64748B; margin-top:2px;';
+        placeNode.style.cssText = 'font-size:0.82em; color:var(--muted); margin-top:2px;';
         root.appendChild(placeNode);
       }
 
